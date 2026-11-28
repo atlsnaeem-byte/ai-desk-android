@@ -14,8 +14,7 @@ import org.json.JSONObject
  * PAPER prices every bet at a REAL quote (2026-11-28); only without an API key is the "paper price" used, and those bets are marked assumed.
  * LIVE safety: the round is marked as traded BEFORE the order is sent; a definite 4xx rejection unmarks it;
  * an unknown outcome keeps it marked, so a round can never be bought twice.
- * Settlement: Binance spot 1m bars (proxy for the market's Chainlink price): UP if close > open, DOWN if close < open,
- * a tie pays 0.5 per share.
+ * Settlement: Binance Prediction's own official result (see settle); a tie pays 0.5 per share.
  */
 class Btc5mStructBook(private val store: Store, val mk: Btc5mStruct.Mk = Btc5mStruct.BTC5) {
     data class Cfg(
@@ -124,7 +123,7 @@ class Btc5mStructBook(private val store: Store, val mk: Btc5mStruct.Mk = Btc5mSt
     /** a market never set up starts with auto OFF (only BTC 5m keeps its old default: on) */
     fun cfg(): Cfg {
         val c = store.readObj(CFG)?.let { Cfg.of(it) }
-            ?: Cfg(auto = mk.id == Btc5mStruct.BTC5.id, windowSec = if (mk.s1) 45 else 20).let { if (mk.s1) Cfg.s4Backtest(it) else it }   // 1-second ETH market starts on the S4 backtest settings
+            ?: Cfg(auto = mk.id == Btc5mStruct.BTC5.id, windowSec = if (mk.bn) 25 else if (mk.s1) 45 else 20).let { if (mk.s1) Cfg.s4Backtest(it) else it }   // 1-second ETH markets start on the S4 backtest settings, PAPER, auto off
         return if (mk.s1 && c.early) c.copy(early = false) else c        // the 1-second model calls 10 s AFTER the start
     }
     fun saveCfg(c: Cfg) = store.writeObj(CFG, c.json())
@@ -228,44 +227,34 @@ class Btc5mStructBook(private val store: Store, val mk: Btc5mStruct.Mk = Btc5mSt
 
     // ------------------------------------------------------------------ settlement
     /**
-     * Settlement (2026-11-25): the REAL market result first (Polymarket event "<coin>-updown-<n>m-<start s>", public, no key);
-     * if it is not out yet 3 min after the round end, the rule computed from Binance spot 1m bars:
-     *  - rounds since 2026-08-07: TWAP rule, avg (h+l+c)/3 of the round's last minute >= that of the minute before the start
-     *    (matches the real result ~94% of rounds)
-     *  - older rounds: end close >= start open
-     * Polymarket Up wins ties (">="), so there is no tie any more.
+     * Settlement (2026-11-28, fixed): the bets are made on BINANCE Prediction (Predict.fun), so the result is BINANCE's OWN official
+     * result (BnPublic, public, no key): Up if the Chainlink price at the round END > the price at the START, Down if lower, 50-50 if
+     * equal. Until 2026-11-28 the app used Polymarket's result (60 s average rule), which named a different winner on ~11% of rounds:
+     * the app showed wins the account did not get.
+     * If Binance has not published 3 min after the round end, an ESTIMATE from Binance spot 1m bars is shown (close of the last minute
+     * vs open of the first, tie = 50-50; matched the official result 99.6% with 1 s data) and replaced by the official result later.
      */
     fun settle(api: Binance, now: Long = api.nowMs()) {
-        // 2026-11-28: a result computed from Binance is only PROVISIONAL. Polymarket often publishes its result later than 3 min, and the
-        // Binance calc disagreed with the real result on ~7% of rounds, so provisional rows are re-checked against the market for 48 h
-        // and corrected (bets included) as soon as the real result is out.
-        val provisional = (raw(ROUNDS) + raw(BETS)).filter { it.has("up") && it.optString("src") != "market" && it.getLong("T") > now - 48 * 3_600_000L }
+        // provisional = anything not from Binance's official result (incl. old Polymarket results): re-checked for 48 h and corrected
+        val provisional = (raw(ROUNDS) + raw(BETS)).filter { it.has("up") && it.optString("src") != OFFICIAL && it.getLong("T") > now - 48 * 3_600_000L }
             .map { it.getLong("T") }.filter { (recheckAt[it] ?: 0L) <= now }.toSortedSet().toList().takeLast(10)
         provisional.forEach { recheckAt[it] = now + 120_000L }
         val pending = (raw(ROUNDS).filter { !it.has("up") }.map { it.getLong("T") } + raw(BETS).filter { !it.has("up") }.map { it.getLong("T") })
             .filter { it + mk.round + 5_000 <= now }.toSortedSet()
         if (pending.isEmpty() && provisional.isEmpty()) return
         val res = HashMap<Long, Int>(); val src = HashMap<Long, String>()
-        for (T in provisional) realResult(T)?.let { res[T] = it; src[T] = "market" }
+        for (T in provisional) BnPublic.result(mk, T)?.let { res[T] = it; src[T] = OFFICIAL }
         for (T in pending.toList().takeLast(200)) {
-            val real = realResult(T)
-            if (real != null) { res[T] = real; src[T] = "market"; continue }
-            if (now < T + mk.round + 180_000) continue           // give the market 3 min to publish its result
-            val twap = T >= Btc5mStruct.TWAP_FROM
-            val a = api.request("GET", "/api/v3/klines", mapOf("symbol" to mk.symbol, "interval" to "1m",
-                "startTime" to (if (twap) T - Btc5mStruct.MIN else T), "limit" to mk.roundMin + (if (twap) 1 else 0)), host = Binance.SPOT) as JSONArray
-            val n = mk.roundMin + (if (twap) 1 else 0)
-            if (a.length() < n) continue
+            val real = BnPublic.result(mk, T)
+            if (real != null) { res[T] = real; src[T] = OFFICIAL; continue }
+            if (now < T + mk.round + 180_000) continue           // give Binance 3 min to publish its result
+            val n = mk.roundMin
+            val a = api.request("GET", "/api/v3/klines", mapOf("symbol" to mk.symbol, "interval" to "1m", "startTime" to T, "limit" to n), host = Binance.SPOT) as JSONArray
+            if (a.length() < n || a.getJSONArray(0).getLong(0) != T) continue
             fun px(i: Int, k: Int) = a.getJSONArray(i).getString(k).toDouble()
-            if (twap) {
-                if (a.getJSONArray(0).getLong(0) != T - Btc5mStruct.MIN) continue
-                val start = (px(0, 2) + px(0, 3) + px(0, 4)) / 3; val end = (px(n - 1, 2) + px(n - 1, 3) + px(n - 1, 4)) / 3
-                res[T] = if (end >= start) 1 else 0
-            } else {
-                if (a.getJSONArray(0).getLong(0) != T) continue
-                res[T] = if (px(n - 1, 4) >= px(0, 1)) 1 else 0
-            }
-            src[T] = if (twap) "binance TWAP calc" else "binance close"
+            val start = px(0, 1); val end = px(n - 1, 4)
+            res[T] = if (end > start) 1 else if (end < start) 0 else 2
+            src[T] = "binance estimate"
         }
         if (res.isEmpty()) return
         synchronized(this) {
@@ -280,28 +269,12 @@ class Btc5mStructBook(private val store: Store, val mk: Btc5mStruct.Mk = Btc5mSt
     }
     private val recheckAt = HashMap<Long, Long>()
     companion object {
-        /** Should a new result replace the stored one? No result yet: yes. A real market result replaces a Binance estimate; a Binance
-         *  estimate never replaces anything; a market result is final. */
-        fun replaceResult(hasUp: Boolean, curSrc: String?, newSrc: String?) = !hasUp || (newSrc == "market" && curSrc != "market")
+        /** result source: Binance Prediction's own official result (final) */
+        const val OFFICIAL = "binance official"
+        /** Should a new result replace the stored one? No result yet: yes. Binance's official result replaces anything else (an estimate,
+         *  or an old Polymarket result, src "market"); nothing replaces an official result; an estimate never replaces anything. */
+        fun replaceResult(hasUp: Boolean, curSrc: String?, newSrc: String?) = !hasUp || (newSrc == OFFICIAL && curSrc != OFFICIAL)
     }
-
-    /** Real result of the round from Polymarket's public API: 1 = Up, 0 = Down, null = not settled yet / not found. */
-    private fun realResult(T: Long): Int? = try {
-        val slug = "${mk.coin.lowercase()}-updown-${mk.roundMin}m-${T / 1000}"
-        val c = java.net.URL("https://gamma-api.polymarket.com/events?slug=$slug").openConnection() as java.net.HttpURLConnection
-        c.connectTimeout = 8_000; c.readTimeout = 8_000; c.setRequestProperty("User-Agent", "Mozilla/5.0")
-        val body = c.inputStream.bufferedReader().use { it.readText() }
-        val ev = JSONArray(body)
-        if (ev.length() == 0) null else {
-            val m = ev.getJSONObject(0).getJSONArray("markets").getJSONObject(0)
-            val outs = JSONArray(m.optString("outcomes", "[]")); val prices = JSONArray(m.optString("outcomePrices", "[]"))
-            if (!m.optBoolean("closed") || prices.length() != outs.length() || prices.length() == 0) null else {
-                var best = 0
-                for (i in 0 until prices.length()) if (prices.getString(i).toDouble() > prices.getString(best).toDouble()) best = i
-                if (prices.getString(best).toDouble() < 0.99) null else if (outs.getString(best).equals("Up", true)) 1 else 0
-            }
-        }
-    } catch (e: Exception) { null }
 
     // ------------------------------------------------------------------ risk (PredictAI RiskManager, from the bet record)
     private fun dayStart(now: Long) = now - (now + 5 * 3_600_000L) % 86_400_000L     // midnight PKT
@@ -392,6 +365,7 @@ class Btc5mStructBook(private val store: Store, val mk: Btc5mStruct.Mk = Btc5mSt
         var plan: PredictionApi.Funding? = null
         var market: PredictionApi.Market? = null
         var stake = cfg.stake
+        var usedLivePx = false
         if (api != null && (mode == "live" || cfg.useQuotes)) {
             try {
                 wallet = api.wallet()
@@ -423,6 +397,14 @@ class Btc5mStructBook(private val store: Store, val mk: Btc5mStruct.Mk = Btc5mSt
                 if (mode == "live") return Step(false, "quote failed: $m")
                 return skip("PAPER: no real quote (${m.take(60)}): not bet, retrying", done = false)
             }
+        } else if (mk.bn && BnPublic.qByRound[T] != null) {
+            // Binance model without a key: the LIVE Binance trade price of the called side (8-14 s mean, the call's input) + the 2% fee
+            val q = BnPublic.qByRound.getValue(T); val sidePx = if (c.side == "UP") q else 1 - q
+            stake = sizedStake(cfg, p, sidePx / (1 - fee), mode)
+            if (stake <= 0.0) return skip("stake rule (${Staking.title(cfg.stakeMode)}): no bet at the live Binance price ${String.format(us, "%.1f", sidePx * 100)} cents")
+            cost = stake; shares = stake * (1 - fee) / sidePx
+            source = "live Binance trades price ${String.format(us, "%.1f", sidePx * 100)}c + 2% fee (no Prediction key: no quote)"
+            usedLivePx = true
         } else {
             stake = sizedStake(cfg, p, cfg.paperCents / 100, mode)
             if (stake <= 0.0) return skip("stake rule (${Staking.title(cfg.stakeMode)}): no bet at the paper price")
@@ -443,7 +425,7 @@ class Btc5mStructBook(private val store: Store, val mk: Btc5mStruct.Mk = Btc5mSt
         }
 
         if (mode == "paper") {
-            addBet("paper", T, c.side, if (q == null) null else price * 100, cost, auto = true, winP = p)   // null = assumed price (flagged)
+            addBet("paper", T, c.side, if (q == null && !usedLivePx) null else price * 100, cost, auto = true, winP = p)   // null = assumed price (flagged)
             noteRound(T, "PAPER ${c.side} at ${(now - T) / 1000}s · ${String.format(us, "%.1f", price * 100)}¢ · edge ${String.format(us, "%+.1f", edge)}% · $source", price, edge)
             return Step(true, "paper bet ${c.side} ${String.format(us, "%.2f", cost)} USDT at ${String.format(us, "%.1f", price * 100)}¢ (edge ${String.format(us, "%+.1f", edge)}%)", placed = true)
         }

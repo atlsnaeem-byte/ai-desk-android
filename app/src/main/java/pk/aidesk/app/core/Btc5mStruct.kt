@@ -30,9 +30,11 @@ object Btc5mStruct {
      * BTC/ETH 5m are the usable ones; 15m is weaker; BNB (5m/15m) and all 1h rounds had no edge and are not offered.
      */
     data class Mk(val id: String, val symbol: String, val coin: String, val roundMin: Int, val asset: String, val prefix: String,
-                  val weak: Boolean = false, val s1: Boolean = false) {
+                  val weak: Boolean = false, val s1: Boolean = false,
+                  /** Binance-rule model (2026-11-28): trained + scored on Binance Prediction's own end-vs-start result and its real prices */
+                  val bn: Boolean = false) {
         val round get() = roundMin * MIN
-        val label get() = if (s1) "$coin ${roundMin}m 1s model" else "$coin ${roundMin}m"
+        val label get() = if (bn) "$coin ${roundMin}m Binance model" else if (s1) "$coin ${roundMin}m 1s model" else "$coin ${roundMin}m"
         /** timeframe whose candles the chart shows / the projected candle is scaled by */
         val tf get() = if (roundMin == 15) "m15" else "m5"
         val webUrl get() = "https://www.binance.com/en/prediction/market-detail/${coin.lowercase()}-up-or-down-${roundMin}m"
@@ -41,6 +43,7 @@ object Btc5mStruct {
         Mk("btc5", "BTCUSDT", "BTC", 5, "btc5m_struct.json", "btc5ms"),
         Mk("eth5", "ETHUSDT", "ETH", 5, "pred_eth5.json", "pred_eth5"),
         Mk("eth5s", "ETHUSDT", "ETH", 5, "pred_eth5s.json", "pred_eth5s", s1 = true),
+        Mk("eth5b", "ETHUSDT", "ETH", 5, "pred_eth5b.json", "pred_eth5b", s1 = true, bn = true),
             )
     val BTC5 get() = MARKETS[0]
     fun mk(id: String?) = MARKETS.firstOrNull { it.id == id } ?: MARKETS[0]
@@ -59,8 +62,20 @@ object Btc5mStruct {
                 /** TWAP model (2026-11-25): + start gap features, label = Polymarket TWAP rule; call at the round start */
                 val gap: Boolean = false, val btPx: IntArray = intArrayOf(50, 52, 54, 55),
                 /** 1-second model (2026-11-27): features from 1 s klines at round start + 10 s (Btc5mS1), no 1m structure features */
-                val s1: Boolean = false) {
+                val s1: Boolean = false,
+                /** Binance model: stage 2 = logistic on [logit(q), logit(p1), mv_z, v5] (standardised by mu / sd), q = real Binance Up price */
+                val bn: Boolean = false, val s2Mu: DoubleArray? = null, val s2Sd: DoubleArray? = null, val s2W: DoubleArray? = null,
+                val qLo: Int = 8, val qHi: Int = 14, val qFallbackHi: Int = 40) {
         fun pUp(x: DoubleArray) = 1.0 / (1.0 + exp(-up.raw(x)))
+        /** Market-aware P(Up) from the stage-1 P(Up) p1, the Binance Up price q and the features x (FE2 order: v5 = 4, mv_z = 19). */
+        fun pMkt(p1: Double, q: Double, x: DoubleArray): Double {
+            val mu = s2Mu!!; val sd = s2Sd!!; val w = s2W!!
+            fun lg(v: Double) = kotlin.math.ln(v / (1 - v))
+            val f = doubleArrayOf(lg(q.coerceIn(0.02, 0.98)), lg(p1.coerceIn(0.01, 0.99)), x[19], x[4])
+            var z = w[0]
+            for (i in f.indices) z += w[i + 1] * (f[i] - mu[i]) / sd[i]
+            return 1.0 / (1.0 + exp(-z))
+        }
         fun bt(thr: Double) = backtest.minByOrNull { kotlin.math.abs(it.thr - thr) }
         /** Out-of-sample win rate of the called side at this model confidence (isotonic, 6-month backtest). */
         fun winProb(conf: Double): Double {
@@ -101,7 +116,10 @@ object Btc5mStruct {
             o.getString("test_start"), o.getString("test_end"), o.getInt("days"), bt,
             cal?.let { dbls(it.getJSONArray("conf")) } ?: doubleArrayOf(0.5, 1.0), cal?.let { dbls(it.getJSONArray("p")) } ?: doubleArrayOf(0.5, 0.5),
             o.optBoolean("flow", false), o.optString("atr_tf", "m5"), o.optBoolean("gap", false),
-            o.optJSONArray("bt_px")?.let { ints(it) } ?: intArrayOf(50, 52, 54, 55), o.optBoolean("s1", false))
+            o.optJSONArray("bt_px")?.let { ints(it) } ?: intArrayOf(50, 52, 54, 55), o.optBoolean("s1", false),
+            o.optBoolean("bn", false), o.optJSONObject("stage2")?.let { dbls(it.getJSONArray("mu")) }, o.optJSONObject("stage2")?.let { dbls(it.getJSONArray("sd")) },
+            o.optJSONObject("stage2")?.let { dbls(it.getJSONArray("w")) }, o.optJSONObject("stage2")?.optInt("qLo", 8) ?: 8,
+            o.optJSONObject("stage2")?.optInt("qHi", 14) ?: 14, o.optJSONObject("stage2")?.optInt("qFallbackHi", 40) ?: 40)
     }
 
     /**
@@ -364,12 +382,27 @@ object Btc5mStruct {
         val ih = b1.t.indexOfLast { it == T - 3_660_000L }
         if (ih < 0) throw IllegalStateException("1m bar one hour before the round not found")
         val sec = Btc5mS1.fetch(api, s, T)
-        val x = Btc5mS1.features(sec, T, b1.c[ih]) ?: throw IllegalStateException("1-second data incomplete")
-        val p = m.pUp(x)
+        val x = (if (m.bn) Btc5mS1.featuresBn(sec, T, b1.c[ih]) else Btc5mS1.features(sec, T, b1.c[ih]))
+            ?: throw IllegalStateException("1-second data incomplete")
+        var p = m.pUp(x)
+        if (m.bn) {
+            // Binance model: stage 2 needs the round's real Binance Up price, the mean of the trades qLo..qHi s after the start (as in the
+            // backtest). So wait until T + qHi s, then average the trades of qLo..qHi s (none: the trades of 0..qHi s); no trade at all =
+            // no call (the backtest skipped those rounds too).
+            val id = BnPublic.marketId(mk, T) ?: throw IllegalStateException("Binance market for this round not found")
+            val waitMs = T + (m.qHi + 1) * 1000L - api.nowMs()
+            if (waitMs > 0) Thread.sleep(waitMs)
+            val q = BnPublic.upPrice(BnPublic.trades(id, T, m.qHi), m.qLo, m.qHi, m.qHi)
+                ?: throw IllegalStateException("no Binance trades in the first ${m.qHi} s: no call")
+            BnPublic.qByRound[T] = q
+            if (BnPublic.qByRound.size > 50) BnPublic.qByRound.keys.filter { it < T - 3_600_000L }.forEach { BnPublic.qByRound.remove(it) }
+            p = m.pMkt(p, q, x)
+        }
         val st = TFS.associate { (n, _) -> n to structure(tf.getValue(n).upTo(T), m.k) }
         val b5 = tf.getValue(mk.tf); val fi = b5.t.indexOfLast { it == T }
         val open = if (fi >= 0) b5.o[fi] else b1.t.indexOfLast { it == T }.let { if (it >= 0) b1.o[it] else px }
         val form = if (fi >= 0) doubleArrayOf(b5.o[fi], maxOf(b5.h[fi], px), minOf(b5.l[fi], px), px) else null
-        return Call(now, T, open, px, p, threshold, open, open, open, st, b5.upTo(T), form, mk).also { it.winP = m.winProb(it.conf) }
+        // Binance model: stage 2 is already a calibrated probability (logistic on real results), so the win chance = its confidence
+        return Call(now, T, open, px, p, threshold, open, open, open, st, b5.upTo(T), form, mk).also { it.winP = if (m.bn) it.conf else m.winProb(it.conf) }
     }
 }

@@ -1,0 +1,68 @@
+{
+ "up_0725et": {
+  "startDate": 1795868700000,
+  "status": "RESOLVED",
+  "eventMetadata": {
+   "extra": {
+    "type": "CRYPTO_UP_DOWN",
+    "endPrice": 1650.325,
+    "startPrice": 1650.075,
+    "priceFeedId": "0x0003543336278a459ac24c2f239ffa36f279cadc71f4babc9f8126c6ff10011d",
+    "priceFeedSymbol": "ETHUSDT",
+    "priceFeedProvider": "CHAINLINK"
+   }
+  },
+  "ungroupedMarkets": [
+   {
+    "marketId": 26582237,
+    "status": "RESOLVED",
+    "settled": true,
+    "outcomes": [
+     {
+      "name": "Up",
+      "price": 1.0,
+      "winner": true
+     },
+     {
+      "name": "Down",
+      "price": 0.0,
+      "winner": false
+     }
+    ]
+   }
+  ]
+ },
+ "down_0740et": {
+  "startDate": 1795869600000,
+  "status": "RESOLVED",
+  "eventMetadata": {
+   "extra": {
+    "type": "CRYPTO_UP_DOWN",
+    "endPrice": 1648.725,
+    "startPrice": 1649.075,
+    "priceFeedId": "0x0003543336278a459ac24c2f239ffa36f279cadc71f4babc9f8126c6ff10011d",
+    "priceFeedSymbol": "ETHUSDT",
+    "priceFeedProvider": "CHAINLINK"
+   }
+  },
+  "ungroupedMarkets": [
+   {
+    "marketId": 26582554,
+    "status": "RESOLVED",
+    "settled": true,
+    "outcomes": [
+     {
+      "name": "Up",
+      "price": 0.0,
+      "winner": false
+     },
+     {
+      "name": "Down",
+      "price": 1.0,
+      "winner": true
+     }
+    ]
+   }
+  ]
+ }
+}

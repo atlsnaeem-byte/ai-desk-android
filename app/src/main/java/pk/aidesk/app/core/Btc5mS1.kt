@@ -54,6 +54,25 @@ object Btc5mS1 {
         return c
     }
 
+    /**
+     * Binance model (market eth5b, 2026-11-28): the 19 features + 5 move-from-start features (bn_model2.py / export_bn.py FE2).
+     * Binance settles on END price vs START price, so what matters is the move from the price at T (close of second T-1) by T+10 s:
+     * mv_z = move in bps / (5-min 1 s volatility x sqrt(290 s left)), r3 / r5 = last 3 s / 5 s return, rng10 = range of the first
+     * 10 s in bps, pos10 = where the price sits in that range (0..1, 0.5 if flat).
+     */
+    fun featuresBn(s: Sec, T: Long, c1h: Double): DoubleArray? {
+        val x = features(s, T, c1h) ?: return null
+        val ix = (T / 1000 - s.start).toInt(); val c = s.c
+        val p0 = c[ix - 1]; val c9 = c[ix + 9]
+        var hi = c[ix]; var lo = c[ix]
+        for (i in ix until ix + D) { hi = maxOf(hi, c[i]); lo = minOf(lo, c[i]) }
+        val v5 = x[4]
+        val e = doubleArrayOf((c9 / p0 - 1) * 1e4 / (v5 * sqrt(290.0) + 1e-9), (c9 / c[ix + 6] - 1) * 1e4, (c9 / c[ix + 4] - 1) * 1e4,
+            (hi - lo) / p0 * 1e4, if (hi > lo) (c9 - lo) / (hi - lo + 1e-12) else 0.5)
+        for (v in e) if (!v.isFinite()) return null
+        return x + e
+    }
+
     /** 19 features for the round starting at T (ms); c1h = close of the 1m bar that started T - 3660 s (= price at T - 3601 s). null = data incomplete. */
     fun features(s: Sec, T: Long, c1h: Double): DoubleArray? {
         val ix = (T / 1000 - s.start).toInt()                 // index of the second T; bars ix-1 and before are the pre-round price

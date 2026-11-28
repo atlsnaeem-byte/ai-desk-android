@@ -64,7 +64,8 @@ private fun sideCol(side: String) = when (side) { "UP" -> C.Green; "DOWN" -> C.R
 private val MK_NOTE = mapOf(
     "btc5" to "56% rule: 55.8% won · +122 at 54¢ · 7/7 months up",
     "eth5" to "56% rule: 56.1% won · +210 at 54¢ · 7/7 months up (best)",
-    "eth5s" to "1-second model, calls 10 s after the start: 60% rule won 67.6% (133/day) in 110 days · paper first",
+    "eth5s" to "Trained on Polymarket's rule: loses on Binance (Nov S4 −11%). Use ETH 5m Binance model.",
+    "eth5b" to "Binance rule + live Binance price · Nov test S4 +4.1% (+3.5% at 1¢ worse) · PAPER first",
 )
 
 @Composable
@@ -517,15 +518,22 @@ fun StructRecordCard(vm: AppVM, act: MainActivity) {
         // ---- Prediction API key
         PredKeyBox(vm, bv.keyHint)
         Gap(8.dp)
-        T("Backtest · ${bv.mk.label} · structure AI + order flow (${m?.testStart ?: ""} → ${m?.testEnd ?: ""}, ${m?.days ?: 180} days walk-forward, \$1 per bet, 2% fee)", 12.sp, C.Txt, FontWeight.Bold)
-        for (b in (m?.backtest ?: emptyList()).sortedByDescending { it.thr }) {
+        if (m?.bn == true) {
+            T("Backtest · ${bv.mk.label} · Binance's own results + real Binance prices 8-14 s after the start, 2% fee", 12.sp, C.Txt, FontWeight.Bold)
+            T("Rules picked on Sep-Oct (17,484 rounds), tested untouched on 1-28 Nov (7,923 rounds). Model right 60.0% of Nov rounds.", 11.sp, C.Muted)
+            T("Nov · S4 quarter-Kelly: 4,974 bets, won 63.4%, +4.1% of staked, 23/28 days up · at 1¢ worse prices +3.5%, 2¢ +3.6%", 11.sp, C.Txt, FontWeight.Bold)
+            T("Nov · S1 edge≥0 flat: +3.0% · S0 every call: +1.7% (−0.1% at 1¢ worse) · old ETH 1s model on Binance: S4 −11%", 11.sp, C.Muted)
+            T("Thin edge (~3-4¢ per \$1), one test month. Keep it on PAPER and compare paper results with these numbers before any live money.", 10.sp, C.Amber)
+        }
+        if (m?.bn != true) T("Backtest · ${bv.mk.label} · structure AI + order flow (${m?.testStart ?: ""} → ${m?.testEnd ?: ""}, ${m?.days ?: 180} days walk-forward, \$1 per bet, 2% fee)", 12.sp, C.Txt, FontWeight.Bold)
+        if (m?.bn != true) for (b in (m?.backtest ?: emptyList()).sortedByDescending { it.thr }) {
             val on = kotlin.math.abs(cfg.thrPct / 100 - b.thr) < 1e-6
             val lab = if (b.thr <= 0.5) "Every round" else "${(b.thr * 100).toInt()}% rule"
             T("${if (on) "▶ " else "   "}$lab: ${b.perDay.toInt()}/day · won ${String.format(US, "%.1f", b.win * 100)}% · " +
                 "at ${m!!.btPx[0]}¢ ${String.format(US, "%+.0f", b.pnl50)} · at ${m.btPx[2]}¢ ${if (b.pnl54.isNaN()) "-" else String.format(US, "%+.0f", b.pnl54)} · max drop ${b.dd.toInt()}",
                 11.sp, if (on) C.Txt else C.Muted, if (on) FontWeight.Bold else FontWeight.Normal)
         }
-        T(if (m?.gap == true) "Since 7 Aug 2026 the rounds settle on the TWAP rule: Up if the average price of the last 60 s >= the average of the 60 s " +
+        if (m?.bn != true) T(if (m?.gap == true) "Since 7 Aug 2026 the rounds settle on the TWAP rule: Up if the average price of the last 60 s >= the average of the 60 s " +
             "before the start. This model is trained on that rule and scored on the REAL market results. At the start the likely side " +
             "already costs ~62-70¢ (it was ~66¢ for 60% calls on 12-23 Nov), so keep the price check on." else
             "You pay about 54¢ per share with the fee on real Binance quotes, so the \"at 54¢\" column is the realistic one.", 10.sp, C.Dim)
@@ -544,8 +552,9 @@ fun StructRecordCard(vm: AppVM, act: MainActivity) {
         KV("All calls (rounds)", if (bv.calls.first > 0) "${bv.calls.second}/${bv.calls.first} right (${String.format(us, "%.1f", 100.0 * bv.calls.second / bv.calls.first)}%)" else "none yet")
         T("Prices include the 2% fee. Break-even win rate = price paid per share. Paper uses a real Binance quote for every bet when a " +
             "Prediction key is saved (no order is sent); if no real quote can be had the paper bet is skipped, never priced at an assumed " +
-            "price (without a key bets are marked ASSUMED). Results = the real Polymarket result; if it is late, a Binance estimate is shown " +
-            "first and replaced by the real result as soon as it is published (checked for 48 h).", 10.sp, C.Dim)
+            "price (without a key the Binance model uses the live Binance trade price + 2% fee; other markets mark bets ASSUMED). " +
+            "Results = Binance Prediction's OWN official result (Up if the price at the END > the price at the START); if it is late, an " +
+            "estimate from Binance prices is shown first and replaced by the official result (checked for 48 h). Polymarket is not used.", 10.sp, C.Dim)
         Gap(8.dp)
         val bets = if (showAll) bv.bets.take(300) else bv.bets.take(10)
         if (bets.isNotEmpty()) {

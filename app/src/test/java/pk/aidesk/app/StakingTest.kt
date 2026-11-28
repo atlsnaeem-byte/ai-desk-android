@@ -107,13 +107,16 @@ class StakingTest {
     }
 
     @Test
-    fun marketResultReplacesBinanceEstimateNeverTheOtherWay() {
-        assertTrue(Btc5mStructBook.replaceResult(false, "", "binance TWAP calc"))          // no result yet: the estimate fills it
-        assertTrue(Btc5mStructBook.replaceResult(true, "binance TWAP calc", "market"))     // real result corrects the estimate
-        assertTrue(Btc5mStructBook.replaceResult(true, "", "market"))                       // old rows without a source too
-        assertTrue(!Btc5mStructBook.replaceResult(true, "market", "market"))               // a market result is final
-        assertTrue(!Btc5mStructBook.replaceResult(true, "market", "binance TWAP calc"))
-        assertTrue(!Btc5mStructBook.replaceResult(true, "binance TWAP calc", "binance TWAP calc"))
+    fun binanceOfficialResultIsFinalAndReplacesEverythingElse() {
+        val off = Btc5mStructBook.OFFICIAL
+        assertTrue(Btc5mStructBook.replaceResult(false, "", "binance estimate"))          // no result yet: the estimate fills it
+        assertTrue(Btc5mStructBook.replaceResult(true, "binance estimate", off))          // official result corrects the estimate
+        assertTrue(Btc5mStructBook.replaceResult(true, "market", off))                    // ... and an old POLYMARKET result (wrong venue)
+        assertTrue(Btc5mStructBook.replaceResult(true, "binance TWAP calc", off))         // ... and old TWAP estimates
+        assertTrue(Btc5mStructBook.replaceResult(true, "", off))                          // old rows without a source too
+        assertTrue(!Btc5mStructBook.replaceResult(true, off, off))                        // the official result is final
+        assertTrue(!Btc5mStructBook.replaceResult(true, off, "binance estimate"))
+        assertTrue(!Btc5mStructBook.replaceResult(true, "binance estimate", "binance estimate"))
     }
 
     @Test
