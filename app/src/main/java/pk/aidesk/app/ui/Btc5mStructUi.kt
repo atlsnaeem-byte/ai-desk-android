@@ -154,10 +154,8 @@ fun StructCallCard(vm: AppVM, act: MainActivity, now: Long) {
         if (c.side != "NONE") {
             Gap(6.dp)
             val already = bv?.bets?.any { it.T == c.roundStart && it.mode == cfg.mode } == true
-            val maxPx = c.winP / (1.02 * (1 + cfg.minEdgePct / 100))
-            if (cfg.minEdgePct > -100.0) T("Backtest win rate at this confidence ${String.format(US, "%.1f", c.winP * 100)}% · buys only if the ${c.side} share costs " +
-                "≤ ${String.format(US, "%.1f", maxPx * 100)}¢ (2% fee, edge ≥ ${cfg.minEdgePct}%)" +
-                (if (c.winP < cfg.minP) " · below min win rate ${String.format(US, "%.1f", cfg.minP * 100)}%: skipped" else ""), 11.sp, C.Muted)
+            T("Embedded win estimate ${String.format(US, "%.1f", c.winP * 100)}% | independent calibration unavailable",
+                11.sp, C.Muted)
             bv?.rounds?.firstOrNull { it.T == c.roundStart }?.note?.takeIf { it.isNotBlank() }?.let {
                 T("This round: $it", 11.sp, if (already) C.Green else C.Amber)
             }
@@ -385,8 +383,7 @@ fun StructRecordCard(vm: AppVM, act: MainActivity) {
                     !cfg.auto -> "OFF: no calls are recorded and no bets are placed."
                     !running -> "Needs the scanner running: tap the red bar on the Signals tab."
                     cfg.mode == "paper" -> "ON · PAPER: each call goes through the same quote + edge check as LIVE; no order is sent."
-                    cfg.armed -> "ON · LIVE ARMED: the app places real Binance Prediction orders when the edge check passes."
-                    else -> "ON · LIVE NOT ARMED: alerts only. Tap ARM LIVE below to let the app place orders."
+                    else -> "Live execution locked. Switch to Paper to continue."
                 }, 11.sp, when { !cfg.auto || !running -> C.Amber; cfg.mode == "live" && cfg.armed -> C.Red; else -> C.Green })
             }
             Switch(cfg.auto, { vm.saveStructCfg(cfg.copy(auto = it)) },
@@ -398,25 +395,11 @@ fun StructRecordCard(vm: AppVM, act: MainActivity) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             T("Mode", 12.sp, C.Muted)
             Pill("PAPER", C.Blue, filled = cfg.mode == "paper") { vm.saveStructCfg(cfg.copy(mode = "paper", armed = false)) }
-            Pill("LIVE", C.Green, filled = cfg.mode == "live") {
-                if (cfg.mode != "live") act.confirmUser("Switch ${bv.mk.label} predict to LIVE (still needs ARM LIVE to place orders)") { vm.saveStructCfg(cfg.copy(mode = "live")) }
-            }
+            T("Live locked", 11.sp, C.Muted)
             Box(Modifier.weight(1f))
             Pill(if (cfg.alerts) "Alerts on" else "Alerts off", if (cfg.alerts) C.Green else C.Muted) { vm.saveStructCfg(cfg.copy(alerts = !cfg.alerts)) }
         }
         val minLive = if (bv.mk.pm) 1.0 else 1.5
-        val venueOrders = if (bv.mk.pm) "Polymarket" else "Binance Prediction"
-        if (cfg.mode == "live") {
-            Gap(6.dp)
-            Btn(if (cfg.armed) "DISARM LIVE" else "ARM LIVE · real orders", if (cfg.armed) C.Red else C.Green, height = 40.dp,
-                enabled = cfg.armed || bv.keyHint != null) {
-                if (cfg.armed) vm.saveStructCfg(cfg.copy(armed = false))
-                else act.confirmUser("ARM LIVE: the app will place real $venueOrders orders of ${f2(maxOf(cfg.stake, minLive))} every round the rules allow") {
-                    vm.saveStructCfg(cfg.copy(armed = true, stake = maxOf(cfg.stake, minLive)))
-                }
-            }
-            if (bv.keyHint == null) T("Connect ${bv.mk.venue} first (key box below).", 11.sp, C.Amber)
-        }
         // ---- manual trade (build #47): one tap buys the CURRENT round on this market's venue, same price / order / result path as Auto
         Gap(8.dp)
         val busy by vm.manualBusy.collectAsState()
@@ -563,6 +546,14 @@ fun StructRecordCard(vm: AppVM, act: MainActivity) {
             KV(label, "${s.wins}/${s.n} won (${if (s.n > 0) String.format(us, "%.1f", s.rate * 100) else "-"}%) · ${String.format(us, "%+.2f", s.pnl)} USDT" +
                 (if (s.open > 0) " · ${s.open} open" else ""), if (s.pnl >= 0) C.Green else C.Red)
         }
+        val paperPositions = bv.bets.filter { it.mode == "paper" && it.filled }
+        val reserved = paperPositions.filter { it.pnl == null }.sumOf { it.stake }
+        val grossProfit = paperPositions.sumOf { maxOf(0.0, it.pnl ?: 0.0) }
+        val grossLoss = paperPositions.sumOf { -minOf(0.0, it.pnl ?: 0.0) }
+        val currency = if (bv.mk.pm) "USDC" else "USDT"
+        KV("Paper cash", "${f2(cfg.bankroll + grossProfit - grossLoss - reserved)} $currency")
+        KV("Reserved paper capital", "${f2(reserved)} $currency")
+        KV("Paper profit factor", if (grossLoss > 0) f2(grossProfit / grossLoss) else "Insufficient closed losses")
         stat("Paper today", bv.paperToday)
         stat("Paper all", bv.paper)
         if (bv.paper.n > 0) KV("Paper max drop", "${f2(bv.paper.maxDd)} USDT", C.Muted)
