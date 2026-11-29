@@ -367,8 +367,12 @@ class Btc5mStructBook(private val store: Store, val mk: Btc5mStruct.Mk = Btc5mSt
         // early mode: buy only BEFORE the round starts (the call was made from the candles at T-10 s); no entry window
         if (cfg.early && now >= T) return skip("round started before an early buy was possible: skipped")
         if (!cfg.early && (now - T) / 1000 > window(cfg)) return skip("entry window (${window(cfg)}s) passed: call ready ${(now - T) / 1000}s after the start")
-        if (mode == "live" && !cfg.armed) return skip("LIVE not armed")
         liveBlock(mode)?.let { return skip(it) }
+        if (mode == "paper" && !mk.pm) {
+            if (!mk.bn) return skip("UNVERIFIED_SETTLEMENT: This model uses TWAP. Select ETH 5m 1s on Binance for its venue-aligned model.")
+            if (api == null) return skip("INVALID_EXECUTION: Connect Binance Prediction credentials for executable paper quotes.")
+            if (!cfg.useQuotes) return skip("INVALID_EXECUTION: Enable real Binance quotes for paper auto-entry.")
+        }
         riskBlock(cfg, mode, now)?.let { return skip("risk: $it") }
         val p = c.winP
         if (p < cfg.minP) return skip("win rate ${String.format(us, "%.1f", p * 100)}% < min ${String.format(us, "%.1f", cfg.minP * 100)}%")
@@ -415,6 +419,7 @@ class Btc5mStructBook(private val store: Store, val mk: Btc5mStruct.Mk = Btc5mSt
         val fee = PredictionApi.FEE_BPS / 10_000.0
         var cost: Double; var shares: Double; var source: String
         var q: PredictionApi.Quote? = null
+        var quoteReceived: Long? = null
         var wallet: PredictionApi.Wallet? = null
         var plan: PredictionApi.Funding? = null
         var market: PredictionApi.Market? = null
@@ -444,6 +449,7 @@ class Btc5mStructBook(private val store: Store, val mk: Btc5mStruct.Mk = Btc5mSt
                 val qAmt = if (mode == "live") stake else Staking.paperQuoteAmount(stake, api.bankroll(bal, wb))
                 val qPlan = if (mode == "live") plan else api.funding(bal, wb, qAmt)
                 q = api.quote(wallet, tok.tokenId, qAmt, minOf(market.slippageBps, 200), qPlan?.source ?: "MPC")
+                quoteReceived = android.os.SystemClock.elapsedRealtime()
                 if (q.expireAt > 0 && q.expireAt <= api.nowMs()) return Step(false, tag + "quote expired, retrying")
                 if (!(q.shares > 0)) return Step(false, tag + "quote returned no shares, retrying")
                 if (mode == "live" || kotlin.math.abs(qAmt - stake) < 1e-9) { cost = q.cost; shares = q.shares; source = "quote" }
@@ -475,10 +481,18 @@ class Btc5mStructBook(private val store: Store, val mk: Btc5mStruct.Mk = Btc5mSt
         }
         val price = cost / shares
         if (mode == "paper" && !manual) {
-            if (q == null) return skip("INVALID_EXECUTION: paper auto-entry requires an executable quote", done = false)
-            val elapsed = android.os.SystemClock.elapsedRealtime() - quoteStarted
+            val received = quoteReceived
+                ?: return skip("INVALID_EXECUTION: paper auto-entry requires an executable quote", done = false)
+            val available = availablePaperCapital(cfg)
+            val checkedAt = android.os.SystemClock.elapsedRealtime()
+            val executionNow = now + (checkedAt - quoteStarted)
+            val entryDeadline = if (cfg.early) T else T + window(cfg) * 1000L
+            if (executionNow >= entryDeadline) return skip("INSUFFICIENT_TIME: Binance quote arrived after the entry window")
+            if (q != null && q.expireAt > 0 && q.expireAt <= executionNow) {
+                return skip("STALE_QUOTE: Binance quote expired", done = false)
+            }
             val decision = QuantDecision.evaluate(
-                p, price, shares, availablePaperCapital(cfg), elapsed, T + mk.round - now - elapsed,
+                p, price, shares, available, checkedAt - received, T + mk.round - executionNow,
                 settlementVerified = market != null && mk.bn
             )
             decision.rejection?.let { return skip("${it.name}: ${it.description}", price, done = false) }

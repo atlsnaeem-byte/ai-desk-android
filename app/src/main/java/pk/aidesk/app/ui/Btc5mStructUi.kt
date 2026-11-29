@@ -395,11 +395,20 @@ fun StructRecordCard(vm: AppVM, act: MainActivity) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             T("Mode", 12.sp, C.Muted)
             Pill("PAPER", C.Blue, filled = cfg.mode == "paper") { vm.saveStructCfg(cfg.copy(mode = "paper", armed = false)) }
-            T("Live locked", 11.sp, C.Muted)
+            Pill("LIVE", C.Amber, filled = cfg.mode == "live") {
+                if (cfg.mode != "live") vm.saveStructCfg(cfg.copy(mode = "live", armed = false))
+            }
             Box(Modifier.weight(1f))
             Pill(if (cfg.alerts) "Alerts on" else "Alerts off", if (cfg.alerts) C.Green else C.Muted) { vm.saveStructCfg(cfg.copy(alerts = !cfg.alerts)) }
         }
         val minLive = if (bv.mk.pm) 1.0 else 1.5
+        if (cfg.mode == "live") {
+            Btn(
+                if (cfg.armed) "DISARM LIVE" else "ARM LIVE",
+                C.Amber, height = 40.dp, enabled = cfg.armed
+            ) { vm.saveStructCfg(cfg.copy(armed = false)) }
+            T("Live orders require independent validation and authorization.", 11.sp, C.Amber)
+        }
         // ---- manual trade (build #47): one tap buys the CURRENT round on this market's venue, same price / order / result path as Auto
         Gap(8.dp)
         val busy by vm.manualBusy.collectAsState()
@@ -407,7 +416,7 @@ fun StructRecordCard(vm: AppVM, act: MainActivity) {
             12.sp, C.Txt, FontWeight.Bold)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for ((side, col) in listOf("UP" to C.Green, "DOWN" to C.Red)) {
-                Btn(if (busy) "…" else if (side == "UP") "▲ BUY UP" else "▼ BUY DOWN", col, Modifier.weight(1f), enabled = !busy, height = 44.dp) {
+                Btn(if (busy) "…" else if (side == "UP") "▲ BUY UP" else "▼ BUY DOWN", col, Modifier.weight(1f), enabled = !busy && cfg.mode == "paper", height = 44.dp) {
                     if (cfg.mode == "live") act.confirmUser("LIVE: buy $side now on ${bv.mk.venue} for ${f2(maxOf(cfg.stake, minLive))} (real money)") { vm.manualBet(side) }
                     else vm.manualBet(side)
                 }

@@ -11,3 +11,4 @@
 - Android CI passed compilation, unit/parity tests and test APK packaging at ed83580 (Actions run 46272060193). Subsequent builds cover settlement, model asset and dashboard changes.
 - Python replay tests cover fill depth, overlapping capital, feature timing and duplicate entries. All four passed locally with Python 3.14.
 - Installation instructions and development release notes are in docs/RELEASE.md.
+- Predict exposes Live mode and its Arm Live control. The arm action remains gated in this build and existing armed settings can be cleared. Binance paper auto-entry reports the missing quote configuration or settlement mismatch before querying the venue. Quote freshness is measured from receipt, and the full request time still counts against the entry window.
