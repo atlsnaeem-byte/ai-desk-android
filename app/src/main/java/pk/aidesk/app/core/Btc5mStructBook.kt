@@ -356,7 +356,7 @@ class Btc5mStructBook(private val store: Store, val mk: Btc5mStruct.Mk = Btc5mSt
      * One attempt to enter the round of call c. done = stop trying this round. Blocking network calls.
      * api = Binance Prediction API (null without a saved key: PAPER then uses the paper price); pm = Polymarket trader (Polymarket markets).
      */
-    fun tryEnter(c: Btc5mStruct.Call, cfg: Cfg, api: PredictionApi?, now: Long, pm: PmTrader? = null): Step {
+    @Synchronized fun tryEnter(c: Btc5mStruct.Call, cfg: Cfg, api: PredictionApi?, now: Long, pm: PmTrader? = null): Step {
         val T = c.roundStart
         val mode = cfg.mode
         val us = java.util.Locale.US
@@ -382,14 +382,20 @@ class Btc5mStructBook(private val store: Store, val mk: Btc5mStruct.Mk = Btc5mSt
      * Manual trade (build #47): the UP / DOWN buttons buy the CURRENT round at the base stake, in the market's mode (PAPER or LIVE),
      * on the market's venue, through the same price / order / settlement path as the auto bets; no model, edge or hour check.
      */
-    fun manualEnter(side: String, cfg: Cfg, api: PredictionApi?, pm: PmTrader?, now: Long): Step {
+    @Synchronized fun manualEnter(side: String, cfg: Cfg, api: PredictionApi?, pm: PmTrader?, now: Long): Step {
         val T = now / mk.round * mk.round
         val mode = cfg.mode
         if (side != "UP" && side != "DOWN") return Step(true, "unknown side $side")
         if (hasBet(T, mode) || (mode == "live" && marked(T))) return Step(true, "this round already has a ${mode.uppercase()} bet")
         if (now - T > mk.round - 20_000L) return Step(true, "less than 20 s left in this round: wait for the next one")
         liveBlock(mode)?.let { return Step(true, it) }
+        riskBlock(cfg, mode, now)?.let { return Step(true, "risk: $it") }
         return enter(T, side, null, cfg, api, pm, now, manual = true)
+    }
+
+    private fun availablePaperCapital(cfg: Cfg): Double {
+        val paper = bets().filter { it.mode == "paper" && it.filled }
+        return cfg.bankroll + paper.sumOf { it.pnl ?: -it.stake }
     }
 
     /** price + (LIVE) order for one bet. p = calibrated win rate (null = manual bet: base stake, no edge / price gates) */
@@ -405,6 +411,7 @@ class Btc5mStructBook(private val store: Store, val mk: Btc5mStruct.Mk = Btc5mSt
         if (mk.pm) return enterPm(T, side, p, cfg, pm, now, manual)
 
         // executable price (Binance Prediction)
+        val quoteStarted = android.os.SystemClock.elapsedRealtime()
         val fee = PredictionApi.FEE_BPS / 10_000.0
         var cost: Double; var shares: Double; var source: String
         var q: PredictionApi.Quote? = null
@@ -467,6 +474,17 @@ class Btc5mStructBook(private val store: Store, val mk: Btc5mStruct.Mk = Btc5mSt
             source = "ASSUMED paper price ${cfg.paperCents.toInt()}c (no Prediction API key or real quotes off): not a real price"
         }
         val price = cost / shares
+        if (mode == "paper" && !manual) {
+            if (q == null) return skip("INVALID_EXECUTION: paper auto-entry requires an executable quote", done = false)
+            val elapsed = android.os.SystemClock.elapsedRealtime() - quoteStarted
+            val decision = QuantDecision.evaluate(
+                p, price, shares, availablePaperCapital(cfg), elapsed, T + mk.round - now - elapsed,
+                settlementVerified = market != null
+            )
+            decision.rejection?.let { return skip("${it.name}: ${it.description}", price, done = false) }
+        } else if (mode == "paper" && cost > availablePaperCapital(cfg)) {
+            return skip("RISK_LIMIT: insufficient paper capital", price)
+        }
         val edge = p?.let { (it * shares - cost) / cost * 100 }
         if (!manual && cfg.maxPriceCents > 0 && price * 100 > cfg.maxPriceCents) {
             // price cap: the share can still get cheaper inside the window, so retry with a fresh quote (not for the paper price)
@@ -535,6 +553,7 @@ class Btc5mStructBook(private val store: Store, val mk: Btc5mStruct.Mk = Btc5mSt
             ?: return skip("Polymarket market for this round not found yet", done = false)
         if (!m.accepting) return skip("Polymarket market is not accepting orders")
         val tok = if (side == "UP") m.up else m.down
+        val quoteStarted = android.os.SystemClock.elapsedRealtime()
         val asks = try { PmPublic.asks(tok) } catch (e: Exception) { return skip("Polymarket order book failed: ${e.message?.take(80)}", done = false) }
         val best = asks.firstOrNull()?.first ?: return skip("no Polymarket sellers of $side right now", done = false)
         val bank = if (mode == "live") (try { pm!!.balance() } catch (e: Exception) { return skip("Polymarket balance failed: ${e.message?.take(120)}", done = manual) } ?: 0.0) else cfg.bankroll
@@ -544,6 +563,16 @@ class Btc5mStructBook(private val store: Store, val mk: Btc5mStruct.Mk = Btc5mSt
         if (mode == "live" && stake > bank + 1e-9) return skip("not enough Polymarket balance (${String.format(us, "%.2f", bank)} USDC) for ${String.format(us, "%.2f", stake)}")
         val fill = PmPublic.buyFill(asks, stake, m.feeRate, m.feeExp) ?: return skip("not enough Polymarket sellers for ${String.format(us, "%.2f", stake)} USDC", done = false)
         val price = fill.price
+        if (mode == "paper" && !manual) {
+            val elapsed = android.os.SystemClock.elapsedRealtime() - quoteStarted
+            val decision = QuantDecision.evaluate(
+                p, price, fill.shares, availablePaperCapital(cfg), elapsed, T + mk.round - now - elapsed,
+                settlementVerified = m.conditionId.isNotBlank()
+            )
+            decision.rejection?.let { return skip("${it.name}: ${it.description}", price, done = false) }
+        } else if (mode == "paper" && fill.cost > availablePaperCapital(cfg)) {
+            return skip("RISK_LIMIT: insufficient paper capital", price)
+        }
         val edge = p?.let { (it * fill.shares - fill.cost) / fill.cost * 100 }
         val edgeTxt = edge?.let { " · edge ${String.format(us, "%+.1f", it)}%" } ?: ""
         if (!manual && cfg.maxPriceCents > 0 && price * 100 > cfg.maxPriceCents)
