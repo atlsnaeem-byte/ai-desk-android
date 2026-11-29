@@ -289,6 +289,7 @@ class PmTrader(privateKey: String, wallet: String, val sigType: Int, private val
 
     /** FOK market BUY of [usdt] notional at most [maxPx] per share. Never retried here (the caller decides). */
     fun buy(m: PmPublic.Market, token: String, usdt: Double, maxPx: Double): OrderRes {
+        LiveTrading.requireAuthorized()
         val salt = (Math.random() * 1e12).toLong()
         val body = JSONObject().put("order", signedOrder(m, token, usdt, maxPx, salt, System.currentTimeMillis()))
             .put("owner", creds().key).put("orderType", "FOK").put("deferExec", false).toString()

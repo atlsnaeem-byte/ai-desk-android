@@ -312,6 +312,7 @@ class PredictionApi(private val key: String, private val secret: String) {
 
     /** Market BUY/SELL from a quote. Never retried. Throws OutcomeUnknown when it may or may not have been placed. */
     fun placeOrder(w: Wallet, q: Quote, accountType: String, slippageBps: Int, fundingSource: String): String {
+        LiveTrading.requireAuthorized()
         val side = q.raw.optString("side", "BUY").uppercase()
         val guard = "${w.address}|$side"
         synchronized(placeLock) {

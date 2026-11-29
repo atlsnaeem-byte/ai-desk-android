@@ -12,29 +12,32 @@ android {
         applicationId = "pk.aidesk.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
-        versionName = "1.0." + (System.getenv("GITHUB_RUN_NUMBER") ?: "0")
+        versionCode = maxOf(55, System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 55)
+        versionName = "55"
     }
 
-    // Fixed signing key kept in this private repo, so every new build installs over the old one
-    // (your API key and settings stay on the phone).
-    signingConfigs {
-        create("fixed") {
-            storeFile = file("aidesk.p12")
+    val signingVariables = listOf(
+        "AIDESK_KEYSTORE_PATH", "AIDESK_STORE_PASSWORD", "AIDESK_KEY_ALIAS", "AIDESK_KEY_PASSWORD"
+    )
+    val releaseSigningAvailable = signingVariables.all { !System.getenv(it).isNullOrBlank() }
+    if (releaseSigningAvailable) {
+        signingConfigs.create("production") {
+            storeFile = rootProject.file(System.getenv("AIDESK_KEYSTORE_PATH"))
             storeType = "pkcs12"
-            storePassword = "aidesk-signing"
-            keyAlias = "aidesk"
-            keyPassword = "aidesk-signing"
+            storePassword = System.getenv("AIDESK_STORE_PASSWORD")
+            keyAlias = System.getenv("AIDESK_KEY_ALIAS")
+            keyPassword = System.getenv("AIDESK_KEY_PASSWORD")
         }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("fixed")
+            if (releaseSigningAvailable) signingConfig = signingConfigs.getByName("production")
         }
         debug {
-            signingConfig = signingConfigs.getByName("fixed")
+            applicationIdSuffix = ".test"
+            versionNameSuffix = "-test"
         }
     }
     compileOptions {
