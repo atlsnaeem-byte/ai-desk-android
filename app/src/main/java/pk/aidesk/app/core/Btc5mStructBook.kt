@@ -276,7 +276,7 @@ class Btc5mStructBook(private val store: Store, val mk: Btc5mStruct.Mk = Btc5mSt
                 if (replaceResult(o.has("up"), o.optString("src"), s)) { o.put("up", r); o.put("src", s) }
             }
             saveRounds(raw(ROUNDS).onEach { apply(it) })
-            saveBets(raw(BETS).onEach { apply(it) })
+            saveBets(raw(BETS).onEach { if (isOfficial(src[it.getLong("T")])) apply(it) })
         }
     }
     private val recheckAt = HashMap<Long, Long>()
@@ -479,7 +479,7 @@ class Btc5mStructBook(private val store: Store, val mk: Btc5mStruct.Mk = Btc5mSt
             val elapsed = android.os.SystemClock.elapsedRealtime() - quoteStarted
             val decision = QuantDecision.evaluate(
                 p, price, shares, availablePaperCapital(cfg), elapsed, T + mk.round - now - elapsed,
-                settlementVerified = market != null
+                settlementVerified = market != null && mk.bn
             )
             decision.rejection?.let { return skip("${it.name}: ${it.description}", price, done = false) }
         } else if (mode == "paper" && cost > availablePaperCapital(cfg)) {
