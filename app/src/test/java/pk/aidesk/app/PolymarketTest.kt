@@ -28,6 +28,8 @@ class PolymarketTest {
     private val fx = JSONObject(javaClass.classLoader!!.getResource("pm_fixture.json")!!.readText())
     private val key = "c85ef7d79691fe79573b1a7064c19c1a9819ebdbd1faaab1a8ec92344438aaf4"
     private val cred = Credentials.create(key)
+    /** gamma /events replies are arrays: the event is element 0 */
+    private fun ev(n: String) = fx.getJSONArray(n).getJSONObject(0)
 
     private fun f(n: String, t: String) = JSONObject().put("name", n).put("type", t)
     private val domFields = JSONArray().put(f("name", "string")).put(f("version", "string")).put(f("chainId", "uint256")).put(f("verifyingContract", "address"))
@@ -97,7 +99,7 @@ class PolymarketTest {
 
     @Test
     fun signedOrderJsonShape() {
-        val m = PmPublic.parse(fx.getJSONObject("open").let { JSONArray().put(it) }.getJSONObject(0), 0L)!!
+        val m = PmPublic.parse(ev("open"), 0L)!!
         val t = PmTrader(key, "0x3333333333333333333333333333333333333333", 1, null)
         val o = t.signedOrder(m, m.up, 2.0, 0.55, 12345L, 1795958123456L)
         assertEquals("BUY", o.getString("side")); assertEquals(1, o.getInt("signatureType")); assertEquals(12345L, o.getLong("salt"))
@@ -118,15 +120,15 @@ class PolymarketTest {
 
     @Test
     fun realGammaRepliesParse() {
-        val open = fx.getJSONObject("open")
+        val open = ev("open")
         val m = PmPublic.parse(open, 1L)!!
         assertTrue(m.up.length > 20 && m.down.length > 20 && m.up != m.down)
         assertEquals(0.01, m.tick, 0.0); assertEquals(0.01, m.feeRate, 1e-12); assertEquals(1.0, m.feeExp, 0.0)
         assertEquals("v1", m.version); assertTrue(m.accepting); assertTrue(!m.negRisk)
         assertEquals(PmTrader.CTF, PmTrader.exchangeOf(m).second)
         assertNull(PmPublic.resultOf(open))
-        assertEquals(1, PmPublic.resultOf(fx.getJSONObject("closedA")))
-        assertEquals(0, PmPublic.resultOf(fx.getJSONObject("closedB")))
+        assertEquals(1, PmPublic.resultOf(ev("closedA")))
+        assertEquals(0, PmPublic.resultOf(ev("closedB")))
         assertNull(PmPublic.resultOf(null))
         assertEquals("eth-updown-5m-1795958100", PmPublic.slug(Btc5mStruct.mk("eth5p"), 1_795_958_100_000L))
     }
