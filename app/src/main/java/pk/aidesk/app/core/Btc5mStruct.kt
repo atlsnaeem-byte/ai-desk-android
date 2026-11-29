@@ -20,6 +20,8 @@ import kotlin.math.sin
  */
 object Btc5mStruct {
     const val MIN = 60_000L
+    /** parallel downloads for the 1-second call (daemon threads, so they never keep the app alive) */
+    private val POOL = java.util.concurrent.Executors.newFixedThreadPool(6) { r -> Thread(r, "s1-fetch").apply { isDaemon = true } }
     const val ROUND = 300_000L
     val TFS = listOf("m1" to 1, "m5" to 5, "m15" to 15)
     const val NF = 11                    // features per timeframe
@@ -375,13 +377,21 @@ object Btc5mStruct {
         val now = api.nowMs(); val T = now / mk.round * mk.round
         if (now - T < Btc5mS1.D * 1000L + 300L) throw IllegalStateException("1-second model: the call is made ${Btc5mS1.D} s after the round start")
         val s = mk.symbol
-        val tf = mapOf("m1" to bars(api, s, "1m", 1), "m5" to bars(api, s, "5m", 5), "m15" to bars(api, s, "15m", 15))
+        // all downloads at once (build #46): one after another they took longer than the entry window on mobile data
+        val fM1 = POOL.submit<Bars> { bars(api, s, "1m", 1) }; val fM5 = POOL.submit<Bars> { bars(api, s, "5m", 5) }
+        val fM15 = POOL.submit<Bars> { bars(api, s, "15m", 15) }
+        val fPx = POOL.submit<Double> { (api.request("GET", "/api/v3/ticker/price", mapOf("symbol" to s), host = Binance.SPOT) as JSONObject).getString("price").toDouble() }
+        val fSec = POOL.submit<Btc5mS1.Sec> { Btc5mS1.fetch(api, s, T) }
+        val fId = if (m.bn) POOL.submit<Long?> { BnPublic.marketId(mk, T) } else null
+        fun <V> get(f: java.util.concurrent.Future<V>): V = try { f.get(40, java.util.concurrent.TimeUnit.SECONDS) }
+            catch (e: java.util.concurrent.ExecutionException) { throw (e.cause as? Exception) ?: e }
+        val tf = mapOf("m1" to get(fM1), "m5" to get(fM5), "m15" to get(fM15))
         for ((n, b) in tf) for (q in 1 until b.size) if (b.t[q] - b.t[q - 1] != b.tfMin * MIN) throw IllegalStateException("gap in ${mk.coin} $n bars")
-        val px = (api.request("GET", "/api/v3/ticker/price", mapOf("symbol" to s), host = Binance.SPOT) as JSONObject).getString("price").toDouble()
+        val px = get(fPx)
         val b1 = tf.getValue("m1")
         val ih = b1.t.indexOfLast { it == T - 3_660_000L }
         if (ih < 0) throw IllegalStateException("1m bar one hour before the round not found")
-        val sec = Btc5mS1.fetch(api, s, T)
+        val sec = get(fSec)
         val x = (if (m.bn) Btc5mS1.featuresBn(sec, T, b1.c[ih]) else Btc5mS1.features(sec, T, b1.c[ih]))
             ?: throw IllegalStateException("1-second data incomplete")
         var p = m.pUp(x)
@@ -389,7 +399,7 @@ object Btc5mStruct {
             // Binance model: stage 2 needs the round's real Binance Up price, the mean of the trades qLo..qHi s after the start (as in the
             // backtest). So wait until T + qHi s, then average the trades of qLo..qHi s (none: the trades of 0..qHi s); no trade at all =
             // no call (the backtest skipped those rounds too).
-            val id = BnPublic.marketId(mk, T) ?: throw IllegalStateException("Binance market for this round not found")
+            val id = get(fId!!) ?: throw IllegalStateException("Binance market for this round not found")
             val waitMs = T + (m.qHi + 1) * 1000L - api.nowMs()
             if (waitMs > 0) Thread.sleep(waitMs)
             val q = BnPublic.upPrice(BnPublic.trades(id, T, m.qHi), m.qLo, m.qHi, m.qHi)

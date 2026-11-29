@@ -18,29 +18,66 @@ object Btc5mS1 {
     /** per-second arrays for the seconds [start, start + c.size); start in epoch seconds */
     class Sec(val start: Long, val c: DoubleArray, val v: DoubleArray, val tb: DoubleArray)
 
-    /** 1 s klines for [T/1000 - LOOKBACK, T/1000 + D): closes forward-filled, volume / taker-buy 0 for empty seconds. */
-    fun fetch(api: Binance, sym: String, T: Long): Sec {
-        val s0 = T / 1000 - LOOKBACK
-        val n = LOOKBACK + D
-        val c = DoubleArray(n) { Double.NaN }; val v = DoubleArray(n); val tb = DoubleArray(n)
-        var cur = s0 * 1000
-        val end = (T / 1000 + D) * 1000 - 1
+    /**
+     * Cache of CLOSED 1 s bars per symbol (second -> close, volume, taker buy) and the last second fully downloaded. Build #46
+     * (2026-11-29): downloading ~1,900 bars (2 pages) + the candles one after another at T + 10 s took longer than the entry window on
+     * mobile data, so every round was "entry window passed". Now the history is downloaded before the round (warm) and at T + 10 s only
+     * the last few seconds are fetched.
+     */
+    private val cache = HashMap<String, java.util.TreeMap<Long, DoubleArray>>()
+    private val coveredTo = HashMap<String, Long>()
+
+    /** download closed 1 s bars from second [fromSec] to [toSec] (inclusive) into the cache */
+    private fun load(api: Binance, sym: String, fromSec: Long, toSec: Long) {
+        var cur = fromSec * 1000
+        val end = toSec * 1000 + 999
         var pages = 0
         while (cur <= end && pages++ < 6) {
             val a = api.request("GET", "/api/v3/klines", mapOf("symbol" to sym, "interval" to "1s", "startTime" to cur, "endTime" to end,
                 "limit" to 1000), host = Binance.SPOT) as JSONArray
-            if (a.length() == 0) break
             var last = cur
-            for (q in 0 until a.length()) {
-                val r = a.getJSONArray(q)
-                val t = r.getLong(0)
-                val i = (t / 1000 - s0).toInt()
-                if (i < 0 || i >= n) continue
-                c[i] = r.getString(4).toDouble(); v[i] = r.getString(5).toDouble(); tb[i] = r.getString(9).toDouble()
-                last = t
+            synchronized(cache) {
+                val m = cache.getOrPut(sym) { java.util.TreeMap() }
+                for (q in 0 until a.length()) {
+                    val r = a.getJSONArray(q)
+                    val t = r.getLong(0)
+                    m[t / 1000] = doubleArrayOf(r.getString(4).toDouble(), r.getString(5).toDouble(), r.getString(9).toDouble())
+                    last = t
+                }
             }
-            cur = last + 1000
             if (a.length() < 1000) break
+            cur = last + 1000
+        }
+        synchronized(cache) {
+            coveredTo[sym] = maxOf(coveredTo[sym] ?: 0L, toSec)
+            cache[sym]?.headMap(toSec - LOOKBACK - 900)?.clear()
+        }
+    }
+
+    /** missing part of [fromSec, toSec]: only what the cache does not hold yet */
+    private fun loadMissing(api: Binance, sym: String, fromSec: Long, toSec: Long) {
+        val have = synchronized(cache) { coveredTo[sym] ?: 0L }
+        val start = if (have >= fromSec) have + 1 else fromSec
+        if (start <= toSec) load(api, sym, start, toSec)
+    }
+
+    /** before the call: download the history up to 2 s ago, so the call itself needs only a few seconds of data */
+    fun warm(api: Binance, sym: String, nowMs: Long) {
+        val T = nowMs / 300_000L * 300_000L
+        val toSec = nowMs / 1000 - 3
+        loadMissing(api, sym, minOf(T / 1000, toSec) - LOOKBACK - 300, toSec)
+    }
+
+    /** 1 s klines for [T/1000 - LOOKBACK, T/1000 + D): closes forward-filled, volume / taker-buy 0 for empty seconds. */
+    fun fetch(api: Binance, sym: String, T: Long): Sec {
+        val s0 = T / 1000 - LOOKBACK
+        val n = LOOKBACK + D
+        loadMissing(api, sym, s0, T / 1000 + D - 1)
+        val c = DoubleArray(n) { Double.NaN }; val v = DoubleArray(n); val tb = DoubleArray(n)
+        synchronized(cache) {
+            cache[sym]?.subMap(s0, true, s0 + n - 1, true)?.forEach { (s, r) ->
+                val i = (s - s0).toInt(); c[i] = r[0]; v[i] = r[1]; tb[i] = r[2]
+            }
         }
         return Sec(s0, fill(c), v, tb)
     }

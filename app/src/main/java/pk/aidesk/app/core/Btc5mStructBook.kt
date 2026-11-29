@@ -349,7 +349,7 @@ class Btc5mStructBook(private val store: Store, val mk: Btc5mStruct.Mk = Btc5mSt
         if (!cfg.inHours(T)) { noteRound(T, "outside selected hours (${Cfg.label(T)}): not bet"); return Step(true, "outside selected hours (${Cfg.label(T)})", quiet = true) }
         // early mode: buy only BEFORE the round starts (the call was made from the candles at T-10 s); no entry window
         if (cfg.early && now >= T) return skip("round started before an early buy was possible: skipped")
-        if (!cfg.early && (now - T) / 1000 > cfg.windowSec) return skip("entry window (${cfg.windowSec}s) passed")
+        if (!cfg.early && (now - T) / 1000 > cfg.windowSec) return skip("entry window (${cfg.windowSec}s) passed: call ready ${(now - T) / 1000}s after the start")
         if (mode == "live" && !cfg.armed) return skip("LIVE not armed")
         if (mode == "live" && api == null) return skip("LIVE needs a Prediction API key")
         if (mode == "live" && cfg.stake < 1.5) return skip("LIVE stake must be at least 1.5 USDT")

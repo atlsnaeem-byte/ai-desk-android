@@ -342,6 +342,10 @@ class TraderService : Service() {
                     }
                     // 1-second model: the call needs the first 10 s of the round, so wait until the bar that ends at T + 10 s is final
                     if (mk.s1) {
+                        // download the 1 s history + find the Binance market while waiting, so at T + 10 s only a few seconds remain
+                        // to fetch (build #46: done after T + 10 s it took longer than the entry window on mobile data)
+                        runCatching { pk.aidesk.app.core.Btc5mS1.warm(api, mk.symbol, api.nowMs()) }
+                        if (mk.bn) runCatching { pk.aidesk.app.core.BnPublic.marketId(mk, api.nowMs() / R * R) }
                         val phNow = api.nowMs() % R
                         val need = pk.aidesk.app.core.Btc5mS1.D * 1000L + 700L
                         if (phNow < need) { structTicks.value = System.currentTimeMillis(); delay(need - phNow) }
@@ -384,7 +388,9 @@ class TraderService : Service() {
                     val msg = (e as? BinanceException)?.msg ?: e.message ?: e.javaClass.simpleName
                     if (msg != lastErr) engine.store.log("ERROR", "${mk.label} predict: $msg")
                     lastErr = msg
-                    delay(if (cfg.early) 3_000L else 15_000L); continue         // retry within the same round
+                    // retry within the same round; the 1 s models must retry fast or the entry window closes
+                    val inWindow = api.nowMs() % mk.round < (cfg.windowSec + 5) * 1000L
+                    delay(if (cfg.early) 3_000L else if (mk.s1 && inWindow) 2_000L else if (mk.s1) mk.round - api.nowMs() % mk.round + 3_000L else 15_000L); continue
                 }
                 val now = api.nowMs()
                 val R = mk.round
