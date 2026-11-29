@@ -236,19 +236,31 @@ class Btc5mStructBook(private val store: Store, val mk: Btc5mStruct.Mk = Btc5mSt
      */
     fun settle(api: Binance, now: Long = api.nowMs()) {
         // provisional = anything not from Binance's official result (incl. old Polymarket results): re-checked for 48 h and corrected
-        val provisional = (raw(ROUNDS) + raw(BETS)).filter { it.has("up") && it.optString("src") != OFFICIAL && it.getLong("T") > now - 48 * 3_600_000L }
+        val official = if (mk.pm) PM_OFFICIAL else OFFICIAL
+        fun officialResult(T: Long) = if (mk.pm) PmPublic.result(mk, T) else BnPublic.result(mk, T)
+        val provisional = (raw(ROUNDS) + raw(BETS)).filter { it.has("up") && it.optString("src") != official && it.getLong("T") > now - 48 * 3_600_000L }
             .map { it.getLong("T") }.filter { (recheckAt[it] ?: 0L) <= now }.toSortedSet().toList().takeLast(10)
         provisional.forEach { recheckAt[it] = now + 120_000L }
         val pending = (raw(ROUNDS).filter { !it.has("up") }.map { it.getLong("T") } + raw(BETS).filter { !it.has("up") }.map { it.getLong("T") })
             .filter { it + mk.round + 5_000 <= now }.toSortedSet()
         if (pending.isEmpty() && provisional.isEmpty()) return
         val res = HashMap<Long, Int>(); val src = HashMap<Long, String>()
-        for (T in provisional) BnPublic.result(mk, T)?.let { res[T] = it; src[T] = OFFICIAL }
+        for (T in provisional) officialResult(T)?.let { res[T] = it; src[T] = official }
         for (T in pending.toList().takeLast(200)) {
-            val real = BnPublic.result(mk, T)
-            if (real != null) { res[T] = real; src[T] = OFFICIAL; continue }
-            if (now < T + mk.round + 180_000) continue           // give Binance 3 min to publish its result
+            val real = officialResult(T)
+            if (real != null) { res[T] = real; src[T] = official; continue }
+            // give the venue time to publish (Binance 3 min; Polymarket's oracle can take ~10 min)
+            if (now < T + mk.round + (if (mk.pm) 600_000 else 180_000)) continue
             val n = mk.roundMin
+            if (mk.pm) {
+                // Polymarket estimate: average of the last minute >= average of the minute before the start (typical price of 1m bars)
+                val a = api.request("GET", "/api/v3/klines", mapOf("symbol" to mk.symbol, "interval" to "1m", "startTime" to T - MIN_MS, "limit" to n + 1), host = Binance.SPOT) as JSONArray
+                if (a.length() < n + 1 || a.getJSONArray(0).getLong(0) != T - MIN_MS) continue
+                fun tp(i: Int) = a.getJSONArray(i).let { (it.getString(2).toDouble() + it.getString(3).toDouble() + it.getString(4).toDouble()) / 3 }
+                res[T] = if (tp(n) >= tp(0)) 1 else 0
+                src[T] = "polymarket estimate"
+                continue
+            }
             val a = api.request("GET", "/api/v3/klines", mapOf("symbol" to mk.symbol, "interval" to "1m", "startTime" to T, "limit" to n), host = Binance.SPOT) as JSONArray
             if (a.length() < n || a.getJSONArray(0).getLong(0) != T) continue
             fun px(i: Int, k: Int) = a.getJSONArray(i).getString(k).toDouble()
@@ -271,9 +283,13 @@ class Btc5mStructBook(private val store: Store, val mk: Btc5mStruct.Mk = Btc5mSt
     companion object {
         /** result source: Binance Prediction's own official result (final) */
         const val OFFICIAL = "binance official"
-        /** Should a new result replace the stored one? No result yet: yes. Binance's official result replaces anything else (an estimate,
-         *  or an old Polymarket result, src "market"); nothing replaces an official result; an estimate never replaces anything. */
-        fun replaceResult(hasUp: Boolean, curSrc: String?, newSrc: String?) = !hasUp || (newSrc == OFFICIAL && curSrc != OFFICIAL)
+        /** result source of the Polymarket markets: Polymarket's own resolved result (final) */
+        const val PM_OFFICIAL = "polymarket official"
+        private const val MIN_MS = 60_000L
+        fun isOfficial(s: String?) = s == OFFICIAL || s == PM_OFFICIAL
+        /** Should a new result replace the stored one? No result yet: yes. The venue's official result replaces anything else (an estimate,
+         *  or an old result from the other venue); nothing replaces an official result; an estimate never replaces anything. */
+        fun replaceResult(hasUp: Boolean, curSrc: String?, newSrc: String?) = !hasUp || (isOfficial(newSrc) && curSrc != newSrc)
     }
 
     // ------------------------------------------------------------------ risk (PredictAI RiskManager, from the bet record)
@@ -333,52 +349,90 @@ class Btc5mStructBook(private val store: Store, val mk: Btc5mStruct.Mk = Btc5mSt
     /** quiet = skipped on purpose (outside the selected hours): no alert */
     class Step(val done: Boolean, val text: String, val placed: Boolean = false, val quiet: Boolean = false)
 
+    /** effective entry window: the 1-second models are called 10-15 s after the start, so they get at least 30 s */
+    fun window(cfg: Cfg) = if (mk.s1) maxOf(cfg.windowSec, 30) else cfg.windowSec
+
     /**
      * One attempt to enter the round of call c. done = stop trying this round. Blocking network calls.
-     * api = Prediction API (null without a saved key: PAPER then uses the paper price).
+     * api = Binance Prediction API (null without a saved key: PAPER then uses the paper price); pm = Polymarket trader (Polymarket markets).
      */
-    fun tryEnter(c: Btc5mStruct.Call, cfg: Cfg, api: PredictionApi?, now: Long): Step {
+    fun tryEnter(c: Btc5mStruct.Call, cfg: Cfg, api: PredictionApi?, now: Long, pm: PmTrader? = null): Step {
         val T = c.roundStart
         val mode = cfg.mode
         val us = java.util.Locale.US
-        fun skip(note: String, price: Double? = null, edge: Double? = null, done: Boolean = true): Step {
-            noteRound(T, note, price, edge); return Step(done, note)
-        }
+        fun skip(note: String): Step { noteRound(T, note); return Step(true, note) }
         if (c.side == "NONE") return Step(true, "no call this round")
         if (hasBet(T, mode) || (mode == "live" && marked(T))) return Step(true, "round already traded")
         if (!cfg.inHours(T)) { noteRound(T, "outside selected hours (${Cfg.label(T)}): not bet"); return Step(true, "outside selected hours (${Cfg.label(T)})", quiet = true) }
         // early mode: buy only BEFORE the round starts (the call was made from the candles at T-10 s); no entry window
         if (cfg.early && now >= T) return skip("round started before an early buy was possible: skipped")
-        if (!cfg.early && (now - T) / 1000 > cfg.windowSec) return skip("entry window (${cfg.windowSec}s) passed: call ready ${(now - T) / 1000}s after the start")
+        if (!cfg.early && (now - T) / 1000 > window(cfg)) return skip("entry window (${window(cfg)}s) passed: call ready ${(now - T) / 1000}s after the start")
         if (mode == "live" && !cfg.armed) return skip("LIVE not armed")
-        if (mode == "live" && api == null) return skip("LIVE needs a Prediction API key")
-        if (mode == "live" && cfg.stake < 1.5) return skip("LIVE stake must be at least 1.5 USDT")
+        liveBlock(mode, cfg, api, pm)?.let { return skip(it) }
         riskBlock(cfg, mode, now)?.let { return skip("risk: $it") }
         val p = c.winP
         if (p < cfg.minP) return skip("win rate ${String.format(us, "%.1f", p * 100)}% < min ${String.format(us, "%.1f", cfg.minP * 100)}%")
+        return enter(T, c.side, p, cfg, api, pm, now, manual = false)
+    }
 
-        // executable price
+    private fun liveBlock(mode: String, cfg: Cfg, api: PredictionApi?, pm: PmTrader?): String? = when {
+        mode != "live" -> null
+        !mk.pm && api == null -> "LIVE needs a Binance Prediction API key"
+        mk.pm && pm == null -> "LIVE needs the Polymarket connection (key + wallet address)"
+        cfg.stake < (if (mk.pm) 1.0 else 1.5) -> "LIVE stake must be at least ${if (mk.pm) "1.00 USDC" else "1.50 USDT"}"
+        else -> null
+    }
+
+    /**
+     * Manual trade (build #47): the UP / DOWN buttons buy the CURRENT round at the base stake, in the market's mode (PAPER or LIVE),
+     * on the market's venue, through the same price / order / settlement path as the auto bets; no model, edge or hour check.
+     */
+    fun manualEnter(side: String, cfg: Cfg, api: PredictionApi?, pm: PmTrader?, now: Long): Step {
+        val T = now / mk.round * mk.round
+        val mode = cfg.mode
+        if (side != "UP" && side != "DOWN") return Step(true, "unknown side $side")
+        if (hasBet(T, mode) || (mode == "live" && marked(T))) return Step(true, "this round already has a ${mode.uppercase()} bet")
+        if (now - T > mk.round - 20_000L) return Step(true, "less than 20 s left in this round: wait for the next one")
+        liveBlock(mode, cfg, api, pm)?.let { return Step(true, it) }
+        return enter(T, side, null, cfg, api, pm, now, manual = true)
+    }
+
+    /** price + (LIVE) order for one bet. p = calibrated win rate (null = manual bet: base stake, no edge / price gates) */
+    private fun enter(T: Long, side: String, p: Double?, cfg: Cfg, api: PredictionApi?, pm: PmTrader?, now: Long, manual: Boolean): Step {
+        val mode = cfg.mode
+        val us = java.util.Locale.US
+        val tag = if (manual) "MANUAL " else ""
+        fun skip(note: String, price: Double? = null, edge: Double? = null, done: Boolean = true): Step {
+            if (!manual) noteRound(T, note, price, edge); return Step(done, tag + note)
+        }
+        fun size(px: Double?, bank: Double) = if (p == null) cfg.stake else sizedStake(cfg, p, px, mode, bank)
+        fun edgeTxt(e: Double?) = e?.let { " · edge ${String.format(us, "%+.1f", it)}%" } ?: ""
+        if (mk.pm) return enterPm(T, side, p, cfg, pm, now, manual)
+
+        // executable price (Binance Prediction)
         val fee = PredictionApi.FEE_BPS / 10_000.0
         var cost: Double; var shares: Double; var source: String
         var q: PredictionApi.Quote? = null
         var wallet: PredictionApi.Wallet? = null
         var plan: PredictionApi.Funding? = null
         var market: PredictionApi.Market? = null
-        var stake = cfg.stake
+        var stake: Double
         var usedLivePx = false
+        // no key (or manual): Binance markets use the live Binance trade price of the round (the Binance model's call price if it has one)
+        val useLiveTrades = api == null || BnPublic.qByRound[T] != null || manual
         if (api != null && (mode == "live" || cfg.useQuotes)) {
             try {
                 wallet = api.wallet()
                 val bal = api.balances()
                 market = try { api.market(T, mk) } catch (e: UserError) {
-                    if (cfg.early) { noteDiag(T, api.lastDiag); return Step(false, "next round market not listed yet (${(now - T) / 1000}s)") } else throw e
+                    if (cfg.early && !manual) { noteDiag(T, api.lastDiag); return Step(false, "next round market not listed yet (${(now - T) / 1000}s)") } else throw e
                 }
-                noteDiag(T, api.lastDiag)
-                if (cfg.early) noteMarket(T, now, market.let { if (c.side == "UP") it.up.price else it.down.price })
-                val tok = if (c.side == "UP") market.up else market.down
+                if (!manual) noteDiag(T, api.lastDiag)
+                if (cfg.early && !manual) noteMarket(T, now, market.let { if (side == "UP") it.up.price else it.down.price })
+                val tok = if (side == "UP") market.up else market.down
                 // stake by edge: size the bet from the calibrated win rate against the listed price (the real quote is checked again below)
                 val wb = runCatching { api.walletBalance(wallet) }.getOrNull()
-                stake = sizedStake(cfg, p, tok.price, mode, if (mode == "live") api.bankroll(bal, wb) else cfg.bankroll)
+                stake = size(tok.price, if (mode == "live") api.bankroll(bal, wb) else cfg.bankroll)
                 if (stake <= 0.0) return skip("stake rule (${Staking.title(cfg.stakeMode)}): no bet at the listed price ${String.format(us, "%.1f", (tok.price ?: 0.0) * 100)} cents", done = false)
                 plan = api.funding(bal, wb, stake)
                 if (plan == null && mode == "live") return skip("not enough Prediction balance for ${String.format(us, "%.2f", stake)} USDT")
@@ -388,50 +442,56 @@ class Btc5mStructBook(private val store: Store, val mk: Btc5mStruct.Mk = Btc5mSt
                 val qAmt = if (mode == "live") stake else Staking.paperQuoteAmount(stake, api.bankroll(bal, wb))
                 val qPlan = if (mode == "live") plan else api.funding(bal, wb, qAmt)
                 q = api.quote(wallet, tok.tokenId, qAmt, minOf(market.slippageBps, 200), qPlan?.source ?: "MPC")
-                if (q.expireAt > 0 && q.expireAt <= api.nowMs()) return Step(false, "quote expired, retrying")
-                if (!(q.shares > 0)) return Step(false, "quote returned no shares, retrying")
+                if (q.expireAt > 0 && q.expireAt <= api.nowMs()) return Step(false, tag + "quote expired, retrying")
+                if (!(q.shares > 0)) return Step(false, tag + "quote returned no shares, retrying")
                 if (mode == "live" || kotlin.math.abs(qAmt - stake) < 1e-9) { cost = q.cost; shares = q.shares; source = "quote" }
                 else { cost = stake; shares = stake * q.shares / q.cost; source = "real quote for ${String.format(us, "%.2f", qAmt)} USDT, same price per share" }
             } catch (e: Exception) {
                 val m = (e as? BinanceException)?.msg ?: e.message ?: e.javaClass.simpleName
-                if (mode == "live") return Step(false, "quote failed: $m")
-                return skip("PAPER: no real quote (${m.take(60)}): not bet, retrying", done = false)
+                if (mode == "live") return Step(false, tag + "Binance quote failed: $m")
+                return skip("PAPER: no real Binance quote (${m.take(80)}): not bet, retrying", done = false)
             }
-        } else if (mk.bn && BnPublic.qByRound[T] != null) {
-            // Binance model without a key: the LIVE Binance trade price of the called side (8-14 s mean, the call's input) + the 2% fee
-            val q = BnPublic.qByRound.getValue(T); val sidePx = if (c.side == "UP") q else 1 - q
-            stake = sizedStake(cfg, p, sidePx / (1 - fee), mode)
+        } else if (useLiveTrades) {
+            // without a key: the LIVE Binance trade price of the side (Binance model: the 8-14 s mean used by the call; otherwise / manual:
+            // the latest trades of the round) + the 2% fee
+            val qq = BnPublic.qByRound[T] ?: runCatching {
+                val id = BnPublic.marketId(mk, T) ?: return skip("Binance market for this round not found", done = false)
+                ((now - T) / 1000).toInt().coerceIn(1, 299).let { sec -> BnPublic.upPrice(BnPublic.trades(id, T, sec), (sec - 30).coerceAtLeast(0), sec, sec) }
+            }.getOrElse { return skip("Binance trades failed: ${it.message?.take(80)}", done = false) }
+                ?: return skip("no Binance trades in this round yet: no live price", done = false)
+            val sidePx = if (side == "UP") qq else 1 - qq
+            stake = size(sidePx / (1 - fee), cfg.bankroll)
             if (stake <= 0.0) return skip("stake rule (${Staking.title(cfg.stakeMode)}): no bet at the live Binance price ${String.format(us, "%.1f", sidePx * 100)} cents")
             cost = stake; shares = stake * (1 - fee) / sidePx
             source = "live Binance trades price ${String.format(us, "%.1f", sidePx * 100)}c + 2% fee (no Prediction key: no quote)"
             usedLivePx = true
         } else {
-            stake = sizedStake(cfg, p, cfg.paperCents / 100, mode)
+            stake = size(cfg.paperCents / 100, cfg.bankroll)
             if (stake <= 0.0) return skip("stake rule (${Staking.title(cfg.stakeMode)}): no bet at the paper price")
             cost = stake; shares = stake * (1 - fee) / (cfg.paperCents / 100)
             source = "ASSUMED paper price ${cfg.paperCents.toInt()}c (no Prediction API key or real quotes off): not a real price"
         }
         val price = cost / shares
-        val edge = (p * shares - cost) / cost * 100
-        if (cfg.maxPriceCents > 0 && price * 100 > cfg.maxPriceCents) {
+        val edge = p?.let { (it * shares - cost) / cost * 100 }
+        if (!manual && cfg.maxPriceCents > 0 && price * 100 > cfg.maxPriceCents) {
             // price cap: the share can still get cheaper inside the window, so retry with a fresh quote (not for the paper price)
             return skip("price ${String.format(us, "%.1f", price * 100)} cents > cap ${String.format(us, "%.0f", cfg.maxPriceCents)} cents",
                 price, edge, done = q == null)
         }
-        if (edge < cfg.minEdgePct) {
+        if (!manual && edge != null && p != null && edge < cfg.minEdgePct) {
             // the share price can still drop inside the window: retry with a fresh quote unless it is the paper price
             return skip("edge ${String.format(us, "%+.1f", edge)}% < ${cfg.minEdgePct}% at ${String.format(us, "%.1f", price * 100)}¢ (break-even ${String.format(us, "%.1f", p * 100)}¢)",
                 price, edge, done = q == null)
         }
 
         if (mode == "paper") {
-            addBet("paper", T, c.side, if (q == null && !usedLivePx) null else price * 100, cost, auto = true, winP = p)   // null = assumed price (flagged)
-            noteRound(T, "PAPER ${c.side} at ${(now - T) / 1000}s · ${String.format(us, "%.1f", price * 100)}¢ · edge ${String.format(us, "%+.1f", edge)}% · $source", price, edge)
-            return Step(true, "paper bet ${c.side} ${String.format(us, "%.2f", cost)} USDT at ${String.format(us, "%.1f", price * 100)}¢ (edge ${String.format(us, "%+.1f", edge)}%)", placed = true)
+            addBet("paper", T, side, if (q == null && !usedLivePx) null else price * 100, cost, auto = !manual, winP = p)   // null = assumed price (flagged)
+            if (!manual) noteRound(T, "PAPER $side at ${(now - T) / 1000}s · ${String.format(us, "%.1f", price * 100)}¢${edgeTxt(edge)} · $source", price, edge)
+            return Step(true, "${tag}paper bet $side ${String.format(us, "%.2f", cost)} USDT at ${String.format(us, "%.1f", price * 100)}¢${edgeTxt(edge)}", placed = true)
         }
 
         // LIVE: mark first (S1), then order once
-        val quote = q ?: return Step(false, "no quote")
+        val quote = q ?: return Step(false, tag + "no quote")
         val w = wallet!!; val pl = plan!!; val mkt = market!!
         if (marked(T)) return Step(true, "round already traded")
         mark(T)
@@ -443,25 +503,89 @@ class Btc5mStructBook(private val store: Store, val mk: Btc5mStruct.Mk = Btc5mSt
                 unmark(T)
                 val n = (failedTries[T] ?: 0) + 1; failedTries[T] = n
                 if (failedTries.size > 50) failedTries.keys.filter { it < T - 3_600_000L }.forEach { failedTries.remove(it) }
-                noteRound(T, "order $id killed by the exchange (not filled), order $n of ${cfg.orderTries}", price, edge)
-                return if (n >= cfg.orderTries) Step(true, "order not filled $n times: round skipped, no money spent")
+                if (!manual) noteRound(T, "order $id killed by the exchange (not filled), order $n of ${cfg.orderTries}", price, edge)
+                return if (n >= cfg.orderTries || manual) Step(true, "${tag}order not filled (killed by Binance): no money spent")
                        else Step(false, "order not filled (killed), re-quoting: order $n of ${cfg.orderTries}")
             }
-            addBet("live", T, c.side, price * 100, cost, auto = true, orderId = id, winP = p, status = fill ?: "OK")
-            noteRound(T, "LIVE ${c.side} at ${(now - T) / 1000}s · order $id · ${String.format(us, "%.1f", price * 100)}¢ · edge ${String.format(us, "%+.1f", edge)}%", price, edge)
-            Step(true, "LIVE ${c.side} ${String.format(us, "%.2f", cost)} USDT at ${String.format(us, "%.1f", price * 100)}¢ · order $id", placed = true)
+            addBet("live", T, side, price * 100, cost, auto = !manual, orderId = id, winP = p, status = fill ?: "OK")
+            if (!manual) noteRound(T, "LIVE $side at ${(now - T) / 1000}s · order $id · ${String.format(us, "%.1f", price * 100)}¢${edgeTxt(edge)}", price, edge)
+            Step(true, "${tag}LIVE $side ${String.format(us, "%.2f", cost)} USDT at ${String.format(us, "%.1f", price * 100)}¢ · order $id", placed = true)
         } catch (e: BinanceException) {
             if (e.status in 400..499) {
                 unmark(T)
-                Step(false, "order rejected: ${e.msg}")
+                Step(manual, "${tag}Binance rejected the order: ${e.msg}")
             } else {
-                addBet("live", T, c.side, price * 100, cost, auto = true, status = "UNKNOWN", winP = p)
+                addBet("live", T, side, price * 100, cost, auto = !manual, status = "UNKNOWN", winP = p)
                 skip("LIVE order outcome UNKNOWN (${e.msg}): not resent, check Binance", price, edge)
             }
         } catch (e: Exception) {
-            addBet("live", T, c.side, price * 100, cost, auto = true, status = "UNKNOWN", winP = p)
+            addBet("live", T, side, price * 100, cost, auto = !manual, status = "UNKNOWN", winP = p)
             skip("LIVE order outcome UNKNOWN (${e.message}): not resent, check Binance", price, edge)
         }
+    }
+
+    /**
+     * Polymarket (build #47): price = the real order book (asks walked for the stake, taker fee on top, market's own fee schedule);
+     * PAPER records that fill, LIVE sends a FOK market BUY capped 2 ticks above the last level needed.
+     */
+    private fun enterPm(T: Long, side: String, p: Double?, cfg: Cfg, pm: PmTrader?, now: Long, manual: Boolean): Step {
+        val mode = cfg.mode
+        val us = java.util.Locale.US
+        val tag = if (manual) "MANUAL " else ""
+        fun skip(note: String, price: Double? = null, edge: Double? = null, done: Boolean = true): Step {
+            if (!manual) noteRound(T, note, price, edge); return Step(done, tag + note)
+        }
+        fun c(x: Double) = String.format(us, "%.1f", x * 100)
+        val m = try { PmPublic.market(mk, T) } catch (e: Exception) { return skip("Polymarket market lookup failed: ${e.message?.take(80)}", done = false) }
+            ?: return skip("Polymarket market for this round not found yet", done = false)
+        if (!m.accepting) return skip("Polymarket market is not accepting orders")
+        val tok = if (side == "UP") m.up else m.down
+        val asks = try { PmPublic.asks(tok) } catch (e: Exception) { return skip("Polymarket order book failed: ${e.message?.take(80)}", done = false) }
+        val best = asks.firstOrNull()?.first ?: return skip("no Polymarket sellers of $side right now", done = false)
+        val bank = if (mode == "live") (try { pm!!.balance() } catch (e: Exception) { return skip("Polymarket balance failed: ${e.message?.take(120)}", done = manual) } ?: 0.0) else cfg.bankroll
+        val per = best + PmPublic.fee(1.0, best, m.feeRate, m.feeExp)
+        val stake = if (p == null) cfg.stake else sizedStake(cfg, p, per, mode, bank)
+        if (stake <= 0.0) return skip("stake rule (${Staking.title(cfg.stakeMode)}): no bet at ${c(per)}¢", done = false)
+        if (mode == "live" && stake > bank + 1e-9) return skip("not enough Polymarket balance (${String.format(us, "%.2f", bank)} USDC) for ${String.format(us, "%.2f", stake)}")
+        val fill = PmPublic.buyFill(asks, stake, m.feeRate, m.feeExp) ?: return skip("not enough Polymarket sellers for ${String.format(us, "%.2f", stake)} USDC", done = false)
+        val price = fill.price
+        val edge = p?.let { (it * fill.shares - fill.cost) / fill.cost * 100 }
+        val edgeTxt = edge?.let { " · edge ${String.format(us, "%+.1f", it)}%" } ?: ""
+        if (!manual && cfg.maxPriceCents > 0 && price * 100 > cfg.maxPriceCents)
+            return skip("price ${c(price)}¢ > cap ${cfg.maxPriceCents.toInt()}¢", price, edge, done = false)
+        if (!manual && edge != null && edge < cfg.minEdgePct)
+            return skip("edge ${String.format(us, "%+.1f", edge)}% < ${cfg.minEdgePct}% at ${c(price)}¢", price, edge, done = false)
+        val src = "Polymarket book, best ask ${c(best)}¢, fee ${String.format(us, "%.3f", fill.fee)}"
+        if (mode == "paper") {
+            addBet("paper", T, side, price * 100, fill.cost, auto = !manual, winP = p)
+            if (!manual) noteRound(T, "PAPER $side at ${(now - T) / 1000}s · ${c(price)}¢$edgeTxt · $src", price, edge)
+            return Step(true, "${tag}paper bet $side ${String.format(us, "%.2f", fill.cost)} USDC at ${c(price)}¢$edgeTxt", placed = true)
+        }
+        // LIVE
+        if (marked(T)) return Step(true, "round already traded")
+        mark(T)
+        val maxPx = minOf(0.99, kotlin.math.ceil((fill.worstPx + 2 * m.tick) / m.tick - 1e-9) * m.tick)
+        // the fee is charged on top: send the notional only
+        val r = try { pm!!.buy(m, tok, fill.usdt, maxPx) } catch (e: Exception) {
+            addBet("live", T, side, price * 100, fill.cost, auto = !manual, status = "UNKNOWN", winP = p)
+            return skip("LIVE Polymarket order outcome UNKNOWN (${e.message?.take(120)}): not resent, check polymarket.com", price, edge)
+        }
+        if (r.success && r.status.equals("matched", true)) {
+            val sh = r.taking?.takeIf { it > 0 } ?: fill.shares
+            val spent = r.making?.takeIf { it > 0 } ?: fill.usdt
+            val cost = spent + PmPublic.fee(sh, spent / sh, m.feeRate, m.feeExp)
+            addBet("live", T, side, cost / sh * 100, cost, auto = !manual, orderId = r.orderId, winP = p, status = "FILLED")
+            if (!manual) noteRound(T, "LIVE $side at ${(now - T) / 1000}s · Polymarket order ${r.orderId.take(12)} · ${c(cost / sh)}¢$edgeTxt", cost / sh, edge)
+            return Step(true, "${tag}LIVE $side ${String.format(us, "%.2f", cost)} USDC at ${c(cost / sh)}¢ · Polymarket order ${r.orderId.take(12)}", placed = true)
+        }
+        if (r.success && (r.status.equals("delayed", true) || r.status.equals("live", true))) {
+            addBet("live", T, side, price * 100, fill.cost, auto = !manual, orderId = r.orderId, winP = p, status = "UNKNOWN")
+            return skip("Polymarket order ${r.status} (not filled yet): check polymarket.com", price, edge)
+        }
+        unmark(T)
+        val n = (failedTries[T] ?: 0) + 1; failedTries[T] = n
+        val why = "Polymarket rejected the order: ${r.error.ifBlank { r.raw.take(160) }}"
+        return skip(why, price, edge, done = manual || n >= cfg.orderTries)
     }
 
     /**

@@ -34,21 +34,33 @@ object Btc5mStruct {
     data class Mk(val id: String, val symbol: String, val coin: String, val roundMin: Int, val asset: String, val prefix: String,
                   val weak: Boolean = false, val s1: Boolean = false,
                   /** Binance-rule model (2026-11-28): trained + scored on Binance Prediction's own end-vs-start result and its real prices */
-                  val bn: Boolean = false) {
+                  val bn: Boolean = false,
+                  /** traded on POLYMARKET (own prices, fees, result, orders) instead of Binance Prediction (build #47) */
+                  val pm: Boolean = false) {
         val round get() = roundMin * MIN
-        val label get() = if (bn) "$coin ${roundMin}m Binance model" else if (s1) "$coin ${roundMin}m 1s model" else "$coin ${roundMin}m"
+        val venue get() = if (pm) "Polymarket" else "Binance"
+        val label get() = "$coin ${roundMin}m${if (s1) " 1s" else ""} · $venue"
         /** timeframe whose candles the chart shows / the projected candle is scaled by */
         val tf get() = if (roundMin == 15) "m15" else "m5"
-        val webUrl get() = "https://www.binance.com/en/prediction/market-detail/${coin.lowercase()}-up-or-down-${roundMin}m"
+        val webUrl get() = if (pm) "https://polymarket.com/crypto/5M" else "https://www.binance.com/en/prediction/market-detail/${coin.lowercase()}-up-or-down-${roundMin}m"
     }
+    /**
+     * Build #47 (2026-11-29): the six Predict markets. Binance Prediction settles END > START, Polymarket on 60 s averages (TWAP), so
+     * each venue gets the model trained on ITS rule where one exists: ETH 1s on Binance = the Binance-rule model (eth5b); the
+     * Polymarket markets use the TWAP-trained models. BTC 5m / ETH 5m on Binance still use the TWAP models (not re-trained on Binance).
+     * The old "ETH 5m 1s" Binance entry (eth5s, TWAP model, lost on Binance) is no longer offered.
+     */
     val MARKETS = listOf(
         Mk("btc5", "BTCUSDT", "BTC", 5, "btc5m_struct.json", "btc5ms"),
         Mk("eth5", "ETHUSDT", "ETH", 5, "pred_eth5.json", "pred_eth5"),
-        Mk("eth5s", "ETHUSDT", "ETH", 5, "pred_eth5s.json", "pred_eth5s", s1 = true),
         Mk("eth5b", "ETHUSDT", "ETH", 5, "pred_eth5b.json", "pred_eth5b", s1 = true, bn = true),
-            )
+        Mk("btc5p", "BTCUSDT", "BTC", 5, "btc5m_struct.json", "pm_btc5", pm = true),
+        Mk("eth5p", "ETHUSDT", "ETH", 5, "pred_eth5.json", "pm_eth5", pm = true),
+        Mk("eth5sp", "ETHUSDT", "ETH", 5, "pred_eth5s.json", "pm_eth5s", s1 = true, pm = true),
+    )
     val BTC5 get() = MARKETS[0]
-    fun mk(id: String?) = MARKETS.firstOrNull { it.id == id } ?: MARKETS[0]
+    /** a saved "eth5s" (no longer offered) opens the ETH 1s Binance market */
+    fun mk(id: String?) = MARKETS.firstOrNull { it.id == (if (id == "eth5s") "eth5b" else id) } ?: MARKETS[0]
 
     class Gbdt(val trees: List<Btc5m.Tree>) {
         fun raw(x: DoubleArray) = trees.sumOf { it.eval(x) }

@@ -541,7 +541,7 @@ class AppVM(app: Application) : AndroidViewModel(app) {
             val day = System.currentTimeMillis().let { it - (it + 5 * 3_600_000L) % 86_400_000L }     // midnight PKT
             val cfg = b.cfg()
             StructView(cfg, b.bets().reversed(), b.rounds().reversed(), b.stats("paper"), b.stats("paper", day), b.stats("live"), b.callStats(),
-                b.stats("live", day), b.status(), store.keyHint("prediction"), b.riskBlock(cfg, cfg.mode, System.currentTimeMillis()), b.marketStats(), mk)
+                b.stats("live", day), b.status(), if (mk.pm) pmHint() else store.keyHint("prediction"), b.riskBlock(cfg, cfg.mode, System.currentTimeMillis()), b.marketStats(), mk)
         }
         if (mk == structMk.value) structView.value = v
     }
@@ -569,6 +569,65 @@ class AppVM(app: Application) : AndroidViewModel(app) {
             }.getOrElse { e -> "Failed: ${(e as? pk.aidesk.app.core.BinanceException)?.msg ?: e.message}" }
         }
     }
+    // ---- Polymarket connection (build #47): signer private key + account wallet address + wallet type, encrypted on the phone
+    /** wallet address shown instead of the key (never show any part of a private key) */
+    private fun pmHint(): String? = store.keys("polymarket")?.second?.split("|")?.let { p ->
+        val w = p.getOrElse(0) { "" }; val t = p.getOrElse(1) { "?" }
+        (if (w.length > 10) w.take(6) + "…" + w.takeLast(4) else "key set") + " · type $t"
+    }
+    val pmInfo = MutableStateFlow<String?>(null)
+    fun savePmKeys(privateKey: String, wallet: String, sigType: Int) = viewModelScope.launch {
+        val err = withContext(Dispatchers.IO) {
+            runCatching { pk.aidesk.app.core.PmTrader(privateKey, wallet, sigType, null) }.exceptionOrNull()?.let { return@withContext "That private key is not valid (64 hex characters)." }
+            store.saveKeys("polymarket", privateKey.trim(), "${wallet.trim()}|$sigType"); store.clearKeys("polymarket_api"); null
+        }
+        if (err != null) { pmInfo.value = "Failed: $err"; return@launch }
+        loadStructBook(); testPm()
+    }
+    fun clearPmKeys() = viewModelScope.launch {
+        withContext(Dispatchers.IO) { store.clearKeys("polymarket"); store.clearKeys("polymarket_api") }; pmInfo.value = null; loadStructBook()
+    }
+    fun testPm() = viewModelScope.launch {
+        pmInfo.value = "Checking…"
+        pmInfo.value = withContext(Dispatchers.IO) {
+            runCatching {
+                val t = pk.aidesk.app.core.PmTrader.fromStore(store) ?: return@runCatching "No Polymarket key saved."
+                t.creds()
+                val bal = t.balance()
+                "Connected · signer ${t.eoa.take(6)}…${t.eoa.takeLast(4)} · wallet ${t.maker.take(6)}…${t.maker.takeLast(4)} · type ${t.sigType} · balance " +
+                    (bal?.let { f2(it) + " USDC" } ?: "unknown (reply had no balance)")
+            }.getOrElse { e -> "Failed: ${e.message}" }
+        }
+        pmInfo.value?.let { if (it.startsWith("Failed")) store.log("WARN", "Polymarket connection: $it") }
+    }
+
+    /** Manual UP / DOWN button: buy the current round of the selected market now (PAPER or LIVE per its mode). */
+    val manualBusy = MutableStateFlow(false)
+    fun manualBet(side: String) {
+        if (manualBusy.value) return
+        manualBusy.value = true
+        val mk = structMk.value
+        viewModelScope.launch {
+            try {
+                val step = withContext(Dispatchers.IO) {
+                    val b = book(mk); val cfg = b.cfg()
+                    val pred = if (mk.pm) null else store.keys("prediction")?.let { (k, s) -> pk.aidesk.app.core.PredictionApi(k, s) }
+                    val pmt = if (mk.pm) pk.aidesk.app.core.PmTrader.fromStore(store) else null
+                    runCatching { pred?.syncTime() }
+                    val st = try { b.manualEnter(side, cfg, pred, pmt, pub.nowMs()) }
+                        catch (e: Exception) { pk.aidesk.app.core.Btc5mStructBook.Step(true, "MANUAL error: ${(e as? pk.aidesk.app.core.BinanceException)?.msg ?: e.message}") }
+                    store.log(if (st.placed) "INFO" else "WARN", "${mk.label} manual $side (${cfg.mode.uppercase()}): ${st.text}")
+                    b.setStatus("manual $side · ${st.text}")
+                    st
+                }
+                toast.value = step.text
+            } finally {
+                manualBusy.value = false
+                loadStructBook()
+            }
+        }
+    }
+
     fun saveStructCfg(c: pk.aidesk.app.core.Btc5mStructBook.Cfg) = viewModelScope.launch {
         withContext(Dispatchers.IO) { structBook.saveCfg(c) }
         if (c.auto) TraderService.start(getApplication())

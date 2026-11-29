@@ -62,10 +62,12 @@ private fun sideCol(side: String) = when (side) { "UP" -> C.Green; "DOWN" -> C.R
 
 /** Market dropdown at the top of the Prediction tab. Backtest notes: 56% rule, 180-day walk-forward, P&L at 54c (2026-11-23). */
 private val MK_NOTE = mapOf(
-    "btc5" to "56% rule: 55.8% won · +122 at 54¢ · 7/7 months up",
-    "eth5" to "56% rule: 56.1% won · +210 at 54¢ · 7/7 months up (best)",
-    "eth5s" to "Trained on Polymarket's rule: loses on Binance (Nov S4 −11%). Use ETH 5m Binance model.",
-    "eth5b" to "Binance rule + live Binance price · Nov test S4 +4.1% (+3.5% at 1¢ worse) · PAPER first",
+    "btc5" to "Polymarket-rule model, not re-tested on Binance's rule · PAPER only",
+    "eth5" to "Polymarket-rule model, not re-tested on Binance's rule · PAPER only",
+    "eth5b" to "Binance-rule model + live Binance price · Nov test S4 +4.1% · PAPER first",
+    "btc5p" to "Polymarket rule · real Nov prices: loses (BTC 5m) · PAPER only",
+    "eth5p" to "Polymarket rule · real Nov prices: about break-even · PAPER only",
+    "eth5sp" to "Polymarket rule (1 s model) · real Nov S4 +1.6% · PAPER first",
 )
 
 @Composable
@@ -91,8 +93,8 @@ fun PredictMarketPicker(vm: AppVM) {
                 onClick = { open = false; vm.selectStructMk(m.id) })
         }
     }
-    T("Each market has its own Auto switch, settings and record; Auto runs in the background for every market switched on. " +
-        "BNB, 15m, 1h and 1d rounds tested with no edge, so they are not offered.", 10.sp, C.Dim)
+    T("Each market has its own Auto switch, settings, key and record; Auto runs in the background for every market switched on. " +
+        "Binance markets trade on Binance Prediction, Polymarket markets on Polymarket (own prices, fees and results).", 10.sp, C.Dim)
 }
 
 /** Live 5m chart + the structure AI's call for the current round (refreshes every 3 s while shown). */
@@ -402,17 +404,34 @@ fun StructRecordCard(vm: AppVM, act: MainActivity) {
             Box(Modifier.weight(1f))
             Pill(if (cfg.alerts) "Alerts on" else "Alerts off", if (cfg.alerts) C.Green else C.Muted) { vm.saveStructCfg(cfg.copy(alerts = !cfg.alerts)) }
         }
+        val minLive = if (bv.mk.pm) 1.0 else 1.5
+        val venueOrders = if (bv.mk.pm) "Polymarket" else "Binance Prediction"
         if (cfg.mode == "live") {
             Gap(6.dp)
             Btn(if (cfg.armed) "DISARM LIVE" else "ARM LIVE · real orders", if (cfg.armed) C.Red else C.Green, height = 40.dp,
                 enabled = cfg.armed || bv.keyHint != null) {
                 if (cfg.armed) vm.saveStructCfg(cfg.copy(armed = false))
-                else act.confirmUser("ARM LIVE: the app will place real Binance Prediction orders of ${f2(maxOf(cfg.stake, 1.5))} USDT") {
-                    vm.saveStructCfg(cfg.copy(armed = true, stake = maxOf(cfg.stake, 1.5)))
+                else act.confirmUser("ARM LIVE: the app will place real $venueOrders orders of ${f2(maxOf(cfg.stake, minLive))} every round the rules allow") {
+                    vm.saveStructCfg(cfg.copy(armed = true, stake = maxOf(cfg.stake, minLive)))
                 }
             }
-            if (bv.keyHint == null) T("Save a Prediction API key first (below).", 11.sp, C.Amber)
+            if (bv.keyHint == null) T("Connect ${bv.mk.venue} first (key box below).", 11.sp, C.Amber)
         }
+        // ---- manual trade (build #47): one tap buys the CURRENT round on this market's venue, same price / order / result path as Auto
+        Gap(8.dp)
+        val busy by vm.manualBusy.collectAsState()
+        T("Manual trade · this round · ${cfg.mode.uppercase()} · ${f2(maxOf(cfg.stake, if (cfg.mode == "live") minLive else 0.0))} ${if (bv.mk.pm) "USDC" else "USDT"} on ${bv.mk.venue}",
+            12.sp, C.Txt, FontWeight.Bold)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for ((side, col) in listOf("UP" to C.Green, "DOWN" to C.Red)) {
+                Btn(if (busy) "…" else if (side == "UP") "▲ BUY UP" else "▼ BUY DOWN", col, Modifier.weight(1f), enabled = !busy, height = 44.dp) {
+                    if (cfg.mode == "live") act.confirmUser("LIVE: buy $side now on ${bv.mk.venue} for ${f2(maxOf(cfg.stake, minLive))} (real money)") { vm.manualBet(side) }
+                    else vm.manualBet(side)
+                }
+            }
+        }
+        T("Buys at the venue's real price now (Binance quote / live trades, Polymarket order book + fee); settled on the venue's official result " +
+            "like the Auto bets. Result and any error also appear in Positions → Recent activity.", 10.sp, C.Dim)
         Gap(6.dp)
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Pill("Stake ${f2(cfg.stake)} USDT", C.Blue) { edit = "stake" to f2(cfg.stake) }
@@ -515,8 +534,8 @@ fun StructRecordCard(vm: AppVM, act: MainActivity) {
             Pill("Pause after ${if (cfg.lossStreak > 0) cfg.lossStreak.toString() else "-"} losses", C.Amber) { edit = "streak" to cfg.lossStreak.toString() }
         }
         Gap(8.dp)
-        // ---- Prediction API key
-        PredKeyBox(vm, bv.keyHint)
+        // ---- venue connection: Binance Prediction API key or Polymarket wallet
+        if (bv.mk.pm) PmKeyBox(vm, bv.keyHint) else PredKeyBox(vm, bv.keyHint)
         Gap(8.dp)
         if (m?.bn == true) {
             T("Backtest · ${bv.mk.label} · Binance's own results + real Binance prices 8-14 s after the start, 2% fee", 12.sp, C.Txt, FontWeight.Bold)
@@ -550,7 +569,11 @@ fun StructRecordCard(vm: AppVM, act: MainActivity) {
         stat("Live today", bv.liveToday)
         stat("Live all", bv.live)
         KV("All calls (rounds)", if (bv.calls.first > 0) "${bv.calls.second}/${bv.calls.first} right (${String.format(us, "%.1f", 100.0 * bv.calls.second / bv.calls.first)}%)" else "none yet")
-        T("Prices include the 2% fee. Break-even win rate = price paid per share. Paper uses a real Binance quote for every bet when a " +
+        if (bv.mk.pm) T("Polymarket: prices = the real order book (cheapest sellers first) + Polymarket's taker fee (rate x p x (1-p) per share, " +
+            "paid on top). Break-even win rate = price paid per share. Results = Polymarket's OWN resolved result (average of the last 60 s >= " +
+            "average of the 60 s before the start = Up); if it is late (> 10 min) an estimate from Binance 1m prices is shown and replaced later. " +
+            "Winnings must be redeemed (Claim) on polymarket.com.", 10.sp, C.Dim)
+        else T("Prices include the 2% fee. Break-even win rate = price paid per share. Paper uses a real Binance quote for every bet when a " +
             "Prediction key is saved (no order is sent); if no real quote can be had the paper bet is skipped, never priced at an assumed " +
             "price (without a key the Binance model uses the live Binance trade price + 2% fee; other markets mark bets ASSUMED). " +
             "Results = Binance Prediction's OWN official result (Up if the price at the END > the price at the START); if it is late, an " +
@@ -648,6 +671,48 @@ private fun HourClusters(cfg: Btc5mStructBook.Cfg, save: (Int) -> Unit) {
         else -> "Now ${M.label(System.currentTimeMillis())}: ${if (nowOn) "ON, bets allowed" else "OFF, calls are recorded but not bet"}."
     }, 11.sp, if (mask == 0 || !nowOn) C.Amber else C.Green)
     T("Hour clusters were picked on the old model (2026-11-24); re-check them on the TWAP model before relying on them.", 10.sp, C.Dim)
+}
+
+/**
+ * Polymarket connection (build #47): the private key of the account's signer, the account wallet address (the address that holds the
+ * money, from the profile menu on polymarket.com) and the wallet type. Stored encrypted on this phone; never shown again.
+ */
+@Composable
+private fun PmKeyBox(vm: AppVM, hint: String?) {
+    val info by vm.pmInfo.collectAsState()
+    var open by remember { mutableStateOf(false) }
+    var k by remember { mutableStateOf("") }
+    var w by remember { mutableStateOf("") }
+    var t by remember { mutableStateOf(3) }
+    LaunchedEffect(hint) { if (hint != null && info == null) vm.testPm() }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        T("Polymarket connection", 12.sp, C.Txt, FontWeight.Bold, modifier = Modifier.weight(1f))
+        T(hint ?: "not set", 12.sp, if (hint != null) C.Green else C.Amber, mono = true)
+        HGap(10.dp)
+        T(if (open) "Close" else if (hint == null) "Add" else "Change", 12.sp, C.Blue, FontWeight.SemiBold, modifier = Modifier.clickable { open = !open })
+    }
+    info?.let { T(it, 11.sp, if (it.startsWith("Connected")) C.Green else if (it.startsWith("Checking")) C.Muted else C.Red) }
+    if (open) {
+        T("PAPER needs no key (Polymarket prices and results are public). For LIVE: the private key controls the money in that wallet; " +
+            "keep only a small balance there. It is stored encrypted on this phone and never shown again. Never share it with anyone.", 10.sp, C.Amber)
+        OutlinedTextField(k, { k = it.trim() }, singleLine = true, colors = fieldColors(), modifier = Modifier.fillMaxWidth(), label = { Text("Signer private key") },
+            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
+        OutlinedTextField(w, { w = it.trim() }, singleLine = true, colors = fieldColors(), modifier = Modifier.fillMaxWidth(), label = { Text("Polymarket wallet address (0x…)") })
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            T("Wallet", 11.sp, C.Muted)
+            for ((lab, v) in listOf("New (deposit)" to 3, "Email (proxy)" to 1, "MetaMask (safe)" to 2, "Plain" to 0)) Pill(lab, C.Blue, filled = t == v) { t = v }
+        }
+        T("New = accounts made since May 2026. Email / MetaMask = older accounts. Plain = the key's own address holds the money.", 10.sp, C.Dim)
+        Gap(4.dp)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Btn("Save + test", C.Green, Modifier.weight(1f), enabled = k.removePrefix("0x").length == 64 && (t == 0 || w.length == 42), height = 38.dp) {
+                vm.savePmKeys(k, w, t); k = ""; w = ""; open = false
+            }
+            if (hint != null) Btn("Remove", C.Red, Modifier.weight(1f), outline = true, height = 38.dp) { vm.clearPmKeys(); open = false }
+        }
+    } else if (hint != null) {
+        T("Test connection", 11.sp, C.Blue, FontWeight.SemiBold, modifier = Modifier.clickable { vm.testPm() })
+    }
 }
 
 /** Binance Prediction API key (separate from the futures key): Reading + Prediction Trading, withdrawals OFF. */

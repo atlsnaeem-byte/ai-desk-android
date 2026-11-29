@@ -335,7 +335,7 @@ class TraderService : Service() {
                     // the quote + order remain; the result is recorded (when it was listed, how it was found)
                     val lead = cfg.leadSec * 1000L
                     if (cfg.early && ph in (R - 75_000L) until (R - lead - 5_000L)) {
-                        if (pred0 != null) runCatching { book.prefetchMarket((api.nowMs() / R + 1) * R, pred0, api.nowMs()) }
+                        if (pred0 != null && !mk.pm) runCatching { book.prefetchMarket((api.nowMs() / R + 1) * R, pred0, api.nowMs()) }
                         structTicks.value = System.currentTimeMillis()
                         delay((R - api.nowMs() % R - lead).coerceAtLeast(0L))
                         continue
@@ -346,6 +346,7 @@ class TraderService : Service() {
                         // to fetch (build #46: done after T + 10 s it took longer than the entry window on mobile data)
                         runCatching { pk.aidesk.app.core.Btc5mS1.warm(api, mk.symbol, api.nowMs()) }
                         if (mk.bn) runCatching { pk.aidesk.app.core.BnPublic.marketId(mk, api.nowMs() / R * R) }
+                        if (mk.pm) runCatching { pk.aidesk.app.core.PmPublic.market(mk, api.nowMs() / R * R) }
                         val phNow = api.nowMs() % R
                         val need = pk.aidesk.app.core.Btc5mS1.D * 1000L + 700L
                         if (phNow < need) { structTicks.value = System.currentTimeMillis(); delay(need - phNow) }
@@ -354,20 +355,24 @@ class TraderService : Service() {
                     val call = if (cfg.early && nextRound == null) null
                                else pk.aidesk.app.core.Btc5mStruct.scan(api, m, cfg.thr, nextRound, mk)
                     val isNew = call != null && book.recordRound(call)
-                    val pred = engine.store.keys("prediction")?.let { (k, s) -> pk.aidesk.app.core.PredictionApi(k, s) }
+                    val pred = if (mk.pm) null else engine.store.keys("prediction")?.let { (k, s) -> pk.aidesk.app.core.PredictionApi(k, s) }
+                    val pmt = if (mk.pm) pk.aidesk.app.core.PmTrader.fromStore(engine.store) else null
                     if (isNew && call != null) {
                         // same decision path for PAPER and LIVE: quote -> EV gate -> risk -> execute; re-quote every 8 s in the window
                         // a network error inside an attempt must not drop the round: it is retried like a failed quote
-                        fun attempt(c2: pk.aidesk.app.core.Btc5mStructBook.Cfg) = try { book.tryEnter(call, c2, pred, api.nowMs()) }
+                        fun attempt(c2: pk.aidesk.app.core.Btc5mStructBook.Cfg) = try { book.tryEnter(call, c2, pred, api.nowMs(), pmt) }
                             catch (e: Exception) { pk.aidesk.app.core.Btc5mStructBook.Step(false, "error: ${(e as? BinanceException)?.msg ?: e.message}") }
                         var step = attempt(cfg)
                         // early: retry only until the round starts; at round start: until the entry window closes
-                        while (!step.done && (if (cfg.early) api.nowMs() < call.roundStart else api.nowMs() - call.roundStart < cfg.windowSec * 1000L)) {
+                        while (!step.done && (if (cfg.early) api.nowMs() < call.roundStart else api.nowMs() - call.roundStart < book.window(cfg) * 1000L)) {
                             book.setStatus(step.text); structTicks.value = System.currentTimeMillis()
                             delay(if (cfg.early) 1_500L else if (step.text.startsWith("order not filled")) 2_000L else 8_000L)
                             step = attempt(book.cfg())
                         }
                         book.setStatus("${hhmmUtc(call.roundStart)} ${call.side} · ${step.text}")
+                        // every round's outcome goes to the Positions log (build #47), so a round that is not bet shows why
+                        if (!step.quiet) engine.store.log(if (step.placed) "INFO" else "WARN",
+                            "${mk.label} ${hhmmUtc(call.roundStart)} ${call.side} (${cfg.mode.uppercase()}): ${step.text}")
                         if (cfg.alerts && !step.quiet && (step.placed || cfg.mode == "live"))
                             Notifier.infoCat("predict", this@TraderService, "${mk.label} ${call.side} · win rate ${(call.winP * 100).toInt()}%" +
                                 (if (step.placed) " · ${cfg.mode.uppercase()} BET" else " · skipped"), step.text, loud = cfg.mode == "live" && step.placed)
@@ -379,17 +384,18 @@ class TraderService : Service() {
                         val wait = (api.nowMs() / R0) * R0 + 6_000L - api.nowMs()
                         if (wait in 1..60_000) { structTicks.value = System.currentTimeMillis(); delay(wait) }
                     }
-                    if (pred != null) runCatching { book.reconcileFills(pred, api.nowMs()) }    // killed (FOK) orders are not bets
-                    runCatching { book.settle(api) }
+                    if (pred != null) runCatching { book.reconcileFills(pred, api.nowMs()) }.onFailure { engine.store.log("WARN", "${mk.label} fill check: ${it.message}") }    // killed (FOK) orders are not bets
+                    runCatching { book.settle(api) }.onFailure { engine.store.log("WARN", "${mk.label} settle: ${it.message}") }
                     if (cfg.mode == "live" && pred != null) runCatching { pred.claimAll(pred.wallet()) }
                     structTicks.value = System.currentTimeMillis()
                     lastErr = null
                 } catch (e: Exception) {
                     val msg = (e as? BinanceException)?.msg ?: e.message ?: e.javaClass.simpleName
-                    if (msg != lastErr) engine.store.log("ERROR", "${mk.label} predict: $msg")
-                    lastErr = msg
+                    val errKey = "$msg@${api.nowMs() / mk.round}"
+                    if (errKey != lastErr) engine.store.log("ERROR", "${mk.label} ${hhmmUtc(api.nowMs() / mk.round * mk.round)} predict error: $msg")
+                    lastErr = errKey
                     // retry within the same round; the 1 s models must retry fast or the entry window closes
-                    val inWindow = api.nowMs() % mk.round < (cfg.windowSec + 5) * 1000L
+                    val inWindow = api.nowMs() % mk.round < (book.window(cfg) + 5) * 1000L
                     delay(if (cfg.early) 3_000L else if (mk.s1 && inWindow) 2_000L else if (mk.s1) mk.round - api.nowMs() % mk.round + 3_000L else 15_000L); continue
                 }
                 val now = api.nowMs()
