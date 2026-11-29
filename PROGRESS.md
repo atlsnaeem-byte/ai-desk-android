@@ -8,3 +8,6 @@
 - Verification pending for Android build and JVM tests in GitHub Actions. No local Java, Android SDK or Gradle command was found on PATH.
 - Pending work includes comprehensive feature availability, two-sided scanner, pooled risk and durable order idempotency, model validation and promotion, research splits and baselines, full dashboard upgrade, device and upgrade tests, and consolidated production packaging.
 - Production readiness: live execution is locked. The development branch requires independent forward paper validation, compatibility testing and an authorized signing decision.
+- Android CI passed compilation, unit/parity tests and test APK packaging at ed83580 (Actions run 46272060193). Subsequent builds cover settlement, model asset and dashboard changes.
+- Python replay tests cover fill depth, overlapping capital, feature timing and duplicate entries. All four passed locally with Python 3.14.
+- Installation instructions and development release notes are in docs/RELEASE.md.
