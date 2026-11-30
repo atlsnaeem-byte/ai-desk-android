@@ -2,8 +2,12 @@ name: Build APK
 
 on:
   push:
-    branches: [main]
+    branches: [main, upgrade/quant-platform]
+  pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -11,41 +15,44 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
-
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.11.1"
-
-      # Checks that the Kotlin indicators + model give the same numbers as the Python bot.
-      - name: Unit tests (Kotlin vs Python parity)
+      - name: Kotlin unit and parity tests
+        run: gradle :app:testDebugUnitTest --stacktrace
+      # With the 4 signing secrets set: release APK signed with the app's key (installs over the existing app).
+      # Without them: a test APK (separate app, pk.aidesk.app.test).
+      - name: Package APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.AIDESK_KEYSTORE_BASE64 }}
+          AIDESK_STORE_PASSWORD: ${{ secrets.AIDESK_STORE_PASSWORD }}
+          AIDESK_KEY_ALIAS: ${{ secrets.AIDESK_KEY_ALIAS }}
+          AIDESK_KEY_PASSWORD: ${{ secrets.AIDESK_KEY_PASSWORD }}
         run: |
-          set -o pipefail
-          gradle :app:testDebugUnitTest --stacktrace 2>&1 | tee build.log
-
-      # Compile errors / failed tests as annotations (readable without signing in)
-      - name: Report errors
-        if: failure()
-        run: |
-          grep -E '^e: |FAILED|AssertionError|Exception' build.log | head -40 | sed 's/^/::error::/' || true
-
-      - name: Build APK
-        run: gradle :app:assembleRelease --stacktrace
-
-      - name: Rename APK
-        run: cp app/build/outputs/apk/release/app-release.apk "AI-Desk-${{ github.run_number }}.apk"
-
+          set -euo pipefail
+          if [[ -n "$KEYSTORE_BASE64" && -n "$AIDESK_STORE_PASSWORD" && -n "$AIDESK_KEY_ALIAS" && -n "$AIDESK_KEY_PASSWORD" ]]; then
+            umask 077
+            export AIDESK_KEYSTORE_PATH="$RUNNER_TEMP/aidesk-signing.p12"
+            trap 'rm -f "$AIDESK_KEYSTORE_PATH"' EXIT
+            printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$AIDESK_KEYSTORE_PATH"
+            gradle :app:assembleRelease --stacktrace
+            cp app/build/outputs/apk/release/app-release.apk AI-Desk-Quant-Pro-V56.apk
+          else
+            unset AIDESK_STORE_PASSWORD AIDESK_KEY_ALIAS AIDESK_KEY_PASSWORD
+            gradle :app:assembleDebug --stacktrace
+            cp app/build/outputs/apk/debug/app-debug.apk AI-Desk-Quant-Pro-V56-test.apk
+          fi
       - uses: actions/upload-artifact@v4
         with:
-          name: AI-Desk-APK-${{ github.run_number }}
-          path: AI-Desk-*.apk
-
+          name: AI-Desk-Quant-Pro-V56
+          path: AI-Desk-Quant-Pro-V56*.apk
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
-        if: failure()
+        if: always()
         with:
-          name: test-report
-          path: app/build/reports/tests/
+          name: android-test-report
+          path: app/build/test-results/testDebugUnitTest/

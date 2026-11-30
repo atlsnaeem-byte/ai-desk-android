@@ -473,6 +473,8 @@ class AppVM(app: Application) : AndroidViewModel(app) {
         structCall.value = null; structNext.value = null; structErr.value = null; structPx.value = null; structView.value = null
         loadStruct(); loadStructBook()
     }
+    /** Binance server time (synced in loadStruct): round countdowns use this, not the phone clock. */
+    fun serverNow(): Long = pub.nowMs()
     val structCall = MutableStateFlow<pk.aidesk.app.core.Btc5mStruct.Call?>(null)
     val structNext = MutableStateFlow<pk.aidesk.app.core.Btc5mStruct.Call?>(null)
     val structErr = MutableStateFlow<String?>(null)
