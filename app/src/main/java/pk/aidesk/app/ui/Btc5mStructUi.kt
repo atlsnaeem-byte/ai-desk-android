@@ -25,6 +25,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -54,11 +55,45 @@ import pk.aidesk.app.core.Btc5mStructBook
 import pk.aidesk.app.core.Staking
 import pk.aidesk.app.service.TraderService
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
 private val US = Locale.US
 private fun sideCol(side: String) = when (side) { "UP" -> C.Green; "DOWN" -> C.Red; else -> C.Muted }
+
+/**
+ * The AI candle drawn for THIS round always follows the call: UP call = green candle above the price to beat, DOWN = red below.
+ * Its size comes from the model's projected close when that agrees with the call; otherwise (or for the 1 s models, which have no
+ * price projection) it is sized from the recent candles' average body x the call's confidence. NO CALL = grey, raw projection.
+ */
+private class AiCandle(val close: Double, val high: Double, val low: Double, val col: Color, val agrees: Boolean, val rawClose: Double)
+
+private fun aiCandle(c: Btc5mStruct.Call): AiCandle {
+    val b = c.bars5; val n = b.size; val k = min(12, n)
+    var body = 0.0; var range = 0.0
+    for (i in n - k until n) { body += abs(b.c[i] - b.o[i]); range += b.h[i] - b.l[i] }
+    if (k > 0) { body /= k; range /= k }
+    if (!(body > 0)) body = c.open * 0.0005
+    val wick = max(0.0, range - body) * 0.25
+    val dir = when (c.side) { "UP" -> 1; "DOWN" -> -1; else -> 0 }
+    val raw = c.projClose - c.open
+    if (dir == 0) return AiCandle(c.projClose, maxOf(c.projHigh, c.open, c.projClose), minOf(c.projLow, c.open, c.projClose), C.Muted, true, c.projClose)
+    val agrees = raw * dir > 0
+    val mag = if (agrees) abs(raw) else body * ((c.conf - 0.5) * 4).coerceIn(0.25, 1.0)
+    val close = c.open + dir * mag
+    val hi = if (agrees) maxOf(c.projHigh, c.open, close) else max(c.open, close) + wick
+    val lo = if (agrees) minOf(c.projLow, c.open, close) else min(c.open, close) - wick
+    return AiCandle(close, hi, lo, if (dir > 0) C.Green else C.Red, agrees, c.projClose)
+}
+
+/** Binance server time, ticking on each new second (the phone clock can be seconds off the rounds). */
+@Composable
+private fun rememberServerNow(vm: AppVM): Long {
+    var t by remember { mutableLongStateOf(vm.serverNow()) }
+    LaunchedEffect(Unit) { while (true) { val n = vm.serverNow(); t = n; delay(1000 - n % 1000 + 5) } }
+    return t
+}
 
 /** Market dropdown at the top of the Prediction tab. Backtest notes: 56% rule, 180-day walk-forward, P&L at 54c (2026-11-23). */
 private val MK_NOTE = mapOf(
@@ -99,7 +134,9 @@ fun PredictMarketPicker(vm: AppVM) {
 
 /** Live 5m chart + the structure AI's call for the current round (refreshes every 3 s while shown). */
 @Composable
-fun StructCallCard(vm: AppVM, act: MainActivity, now: Long) {
+@Suppress("UNUSED_PARAMETER")
+fun StructCallCard(vm: AppVM, act: MainActivity, phoneNow: Long) {
+    val now = rememberServerNow(vm)
     val call by vm.structCall.collectAsState()
     val err by vm.structErr.collectAsState()
     val bv by vm.structView.collectAsState()
@@ -111,18 +148,26 @@ fun StructCallCard(vm: AppVM, act: MainActivity, now: Long) {
     val cfg = bv?.takeIf { it.mk == c0mk }?.cfg ?: Btc5mStructBook.Cfg()
     Card(border = if (c != null && c.side != "NONE") sideCol(c.side) else C.Border) {
         if (c == null) { T(err?.let { "${c0mk.coin} data error: $it" } ?: "Loading ${c0mk.coin} 1m / 5m / 15m…", 12.sp, if (err != null) C.Amber else C.Muted); return@Card }
-        val left = c.roundStart + c.roundMs - now
+        // countdown from the CURRENT round on Binance time (not from the last call, which can still be the previous round)
+        val R = c.roundMs
+        val curT = now / R * R
+        val left = curT + R - now
+        val stale = c.roundStart < curT
         Row(verticalAlignment = Alignment.CenterVertically) {
-            T("${c.mk.label} · ${hhmm(c.roundStart)}–${hhmm(c.roundStart + c.roundMs)}", 15.sp, C.Txt, FontWeight.Bold, mono = true)
+            T("${c.mk.label} · ${hhmm(curT)}–${hhmm(curT + R)}", 15.sp, C.Txt, FontWeight.Bold, mono = true)
             HGap(8.dp)
-            when (c.side) {
-                "UP" -> Pill("CALL UP", C.Green, filled = true)
-                "DOWN" -> Pill("CALL DOWN", C.Red, filled = true)
+            when {
+                stale -> Pill("WAITING CALL", C.Amber)
+                c.side == "UP" -> Pill("CALL UP", C.Green, filled = true)
+                c.side == "DOWN" -> Pill("CALL DOWN", C.Red, filled = true)
                 else -> Pill("NO CALL", C.Muted)
             }
             Box(Modifier.weight(1f))
             T(mmss(left), 15.sp, if (left < 60_000) C.Amber else C.Txt, FontWeight.SemiBold, mono = true)
         }
+        if (stale) T("New round ${hhmm(curT)} started ${(now - curT) / 1000}s ago: its call is not ready yet" +
+            (if (c.mk.s1) " (1 s models call ${pk.aidesk.app.core.Btc5mS1.D}+ s after the start)" else "") +
+            ". Chart below still shows the ${hhmm(c.roundStart)} round.", 11.sp, C.Amber)
         Gap(4.dp)
         T("P(UP) ${String.format(US, "%.1f", c.pUp * 100)}% · " + (if (cfg.thrPct <= 50.0) "every round: ≥ 50% → UP, else DOWN" else "≥ ${cfg.thrPct.toInt()}% → UP, ≤ ${(100 - cfg.thrPct).toInt()}% → DOWN"),
             12.sp, C.Muted)
@@ -149,13 +194,19 @@ fun StructCallCard(vm: AppVM, act: MainActivity, now: Long) {
             T("Next round ${hhmm(n.roundStart)} (call ${cfg.leadSec} s before start): ${if (n.side == "NONE") "NO CALL" else n.side} · P(UP) ${String.format(US, "%.1f", n.pUp * 100)}% · " +
                 "starts in ${mmss(n.roundStart - now)}", 12.sp, sideCol(n.side), FontWeight.Bold)
         }
-        T("Projected ${c.mk.roundMin}m candle: close ${px(c.projClose)} · high ${px(c.projHigh)} · low ${px(c.projLow)}", 12.sp, C.Txt)
+        val ai = aiCandle(c)
+        T("AI ${c.mk.roundMin}m candle ${hhmm(c.roundStart)}" + (if (c.side != "NONE") " (same as call ${c.side})" else "") +
+            ": close ${px(ai.close)} · high ${px(ai.high)} · low ${px(ai.low)}", 12.sp, ai.col)
+        if (!ai.agrees) T(if (c.mk.s1) "1 s model has no price projection: candle sized from the last 12 candles × confidence."
+            else "Price model alone projected ${px(ai.rawClose)} (against the call): candle sized from the last 12 candles × confidence.", 10.sp, C.Muted)
         // betting
-        if (c.side != "NONE") {
+        if (c.side != "NONE" && !stale) {
             Gap(6.dp)
             val already = bv?.bets?.any { it.T == c.roundStart && it.mode == cfg.mode } == true
-            T("Embedded win estimate ${String.format(US, "%.1f", c.winP * 100)}% | independent calibration unavailable",
-                11.sp, C.Muted)
+            val maxPx = c.winP / (1.02 * (1 + cfg.minEdgePct / 100))
+            if (cfg.minEdgePct > -100.0) T("Backtest win rate at this confidence ${String.format(US, "%.1f", c.winP * 100)}% · buys only if the ${c.side} share costs " +
+                "≤ ${String.format(US, "%.1f", maxPx * 100)}¢ (2% fee, edge ≥ ${cfg.minEdgePct}%)" +
+                (if (c.winP < cfg.minP) " · below min win rate ${String.format(US, "%.1f", cfg.minP * 100)}%: skipped" else ""), 11.sp, C.Muted)
             bv?.rounds?.firstOrNull { it.T == c.roundStart }?.note?.takeIf { it.isNotBlank() }?.let {
                 T("This round: $it", 11.sp, if (already) C.Green else C.Amber)
             }
@@ -244,7 +295,8 @@ private fun StructChart(c: Btc5mStruct.Call, livePx: Double?, rounds: List<Btc5m
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         T("━ beat ${px(c.open)}", 10.sp, C.Amber)
         T("▮ live ${c.mk.roundMin}m candle ${hhmm(c.roundStart)}", 10.sp, C.Muted)
-        T("▮ AI projected for the SAME round: ${if (c.projClose >= c.open) "UP" else "DOWN"} ${px(c.projClose)}", 10.sp, if (c.projClose >= c.open) C.Green else C.Red)
+        val ai = aiCandle(c)
+        T("▮ AI candle = call ${if (c.side == "NONE") "NONE" else c.side} ${px(ai.close)}", 10.sp, ai.col)
     }
 }
 
@@ -266,7 +318,8 @@ private fun DrawScope.drawStruct(c: Btc5mStruct.Call, form: DoubleArray?, livePx
     var lo = Double.MAX_VALUE; var hi = -Double.MAX_VALUE
     for (i in start until end) { lo = min(lo, b.l[i]); hi = max(hi, b.h[i]) }
     f?.let { lo = min(lo, it[2]); hi = max(hi, it[1]) }
-    if (live) { lo = min(lo, c.projLow); hi = max(hi, c.projHigh) }
+    val ai = aiCandle(c)
+    if (live) { lo = min(lo, ai.low); hi = max(hi, ai.high) }
     val pad = (hi - lo) * 0.08 + 1e-9; lo -= pad; hi += pad
     fun y(v: Double) = (padT + (1 - (v - lo) / (hi - lo)) * H).toFloat()
     val paint = android.graphics.Paint().apply { isAntiAlias = true; textSize = 9.sp.toPx() }
@@ -345,20 +398,20 @@ private fun DrawScope.drawStruct(c: Btc5mStruct.Call, form: DoubleArray?, livePx
     text(px(livePx), W + 4.dp.toPx(), yl + 3.dp.toPx(), C.Bg, bold = true)
     // THIS round = the forming candle + the AI projection of the same round, bracketed and labelled with its time
     val xp = x(n + 1)
-    val pcol = if (c.projClose >= c.open) C.Green else C.Red
+    val pcol = ai.col
     val pw = bw * 1.15f
     drawRect(C.Amber.copy(alpha = 0.10f), Offset(x(n) - step / 2, padT), Size(step * 2, H))
     drawRect(C.Amber, Offset(x(n) - step / 2, padT), Size(step * 2, H), style = Stroke(1.dp.toPx(), pathEffect = dash))
     text("THIS ROUND ${hhmm(c.roundStart)}–${hhmm(c.roundStart + c.roundMs)}", x(n) + step / 2, padT - 4.dp.toPx(), C.Amber, bold = true, center = true)
     upText("NOW " + hhmm(c.roundStart), x(n), size.height - 2.dp.toPx(), C.Amber, bold = true)
     upText("AI " + hhmm(c.roundStart), xp, size.height - 2.dp.toPx(), pcol, bold = true)
-    drawLine(pcol, Offset(xp, y(c.projHigh)), Offset(xp, y(c.projLow)), 2f)
-    var top = y(max(c.open, c.projClose)); var bot = y(min(c.open, c.projClose))
+    drawLine(pcol, Offset(xp, y(ai.high)), Offset(xp, y(ai.low)), 2f)
+    var top = y(max(c.open, ai.close)); var bot = y(min(c.open, ai.close))
     val minH = 8.dp.toPx()
     if (bot - top < minH) { val mid = (top + bot) / 2; top = mid - minH / 2; bot = mid + minH / 2 }
     drawRect(pcol.copy(alpha = 0.85f), Offset(xp - pw / 2, top), Size(pw, bot - top))
     drawRect(C.Txt, Offset(xp - pw / 2, top), Size(pw, bot - top), style = Stroke(1.2f, pathEffect = dash))
-    text(if (c.projClose >= c.open) "AI ▲" else "AI ▼", xp, padT + 11.dp.toPx(), pcol, bold = true, center = true)
+    text(when (c.side) { "UP" -> "AI ▲"; "DOWN" -> "AI ▼"; else -> "AI –" }, xp, padT + 11.dp.toPx(), pcol, bold = true, center = true)
 }
 /** Settings + paper / live record for the structure AI. */
 @Composable
@@ -383,7 +436,8 @@ fun StructRecordCard(vm: AppVM, act: MainActivity) {
                     !cfg.auto -> "OFF: no calls are recorded and no bets are placed."
                     !running -> "Needs the scanner running: tap the red bar on the Signals tab."
                     cfg.mode == "paper" -> "ON · PAPER: each call goes through the same quote + edge check as LIVE; no order is sent."
-                    else -> "Live execution locked. Switch to Paper to continue."
+                    cfg.armed -> "ON · LIVE ARMED: the app places real ${bv.mk.venue} orders when the edge check passes."
+                    else -> "ON · LIVE NOT ARMED: alerts only. Tap ARM LIVE below to let the app place orders."
                 }, 11.sp, when { !cfg.auto || !running -> C.Amber; cfg.mode == "live" && cfg.armed -> C.Red; else -> C.Green })
             }
             Switch(cfg.auto, { vm.saveStructCfg(cfg.copy(auto = it)) },
@@ -395,19 +449,24 @@ fun StructRecordCard(vm: AppVM, act: MainActivity) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             T("Mode", 12.sp, C.Muted)
             Pill("PAPER", C.Blue, filled = cfg.mode == "paper") { vm.saveStructCfg(cfg.copy(mode = "paper", armed = false)) }
-            Pill("LIVE", C.Amber, filled = cfg.mode == "live") {
-                if (cfg.mode != "live") vm.saveStructCfg(cfg.copy(mode = "live", armed = false))
+            Pill("LIVE", C.Green, filled = cfg.mode == "live") {
+                if (cfg.mode != "live") act.confirmUser("Switch ${bv.mk.label} predict to LIVE (still needs ARM LIVE to place orders)") { vm.saveStructCfg(cfg.copy(mode = "live", armed = false)) }
             }
             Box(Modifier.weight(1f))
             Pill(if (cfg.alerts) "Alerts on" else "Alerts off", if (cfg.alerts) C.Green else C.Muted) { vm.saveStructCfg(cfg.copy(alerts = !cfg.alerts)) }
         }
         val minLive = if (bv.mk.pm) 1.0 else 1.5
+        val venueOrders = if (bv.mk.pm) "Polymarket" else "Binance Prediction"
         if (cfg.mode == "live") {
-            Btn(
-                if (cfg.armed) "DISARM LIVE" else "ARM LIVE",
-                C.Amber, height = 40.dp, enabled = cfg.armed
-            ) { vm.saveStructCfg(cfg.copy(armed = false)) }
-            T("Live orders require independent validation and authorization.", 11.sp, C.Amber)
+            Gap(6.dp)
+            Btn(if (cfg.armed) "DISARM LIVE" else "ARM LIVE · real orders", if (cfg.armed) C.Red else C.Green, height = 40.dp,
+                enabled = cfg.armed || bv.keyHint != null) {
+                if (cfg.armed) vm.saveStructCfg(cfg.copy(armed = false))
+                else act.confirmUser("ARM LIVE: the app will place real $venueOrders orders of ${f2(maxOf(cfg.stake, minLive))} every round the rules allow") {
+                    vm.saveStructCfg(cfg.copy(armed = true, stake = maxOf(cfg.stake, minLive)))
+                }
+            }
+            if (bv.keyHint == null) T("Connect ${bv.mk.venue} first (key box below).", 11.sp, C.Amber)
         }
         // ---- manual trade (build #47): one tap buys the CURRENT round on this market's venue, same price / order / result path as Auto
         Gap(8.dp)
@@ -416,7 +475,7 @@ fun StructRecordCard(vm: AppVM, act: MainActivity) {
             12.sp, C.Txt, FontWeight.Bold)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for ((side, col) in listOf("UP" to C.Green, "DOWN" to C.Red)) {
-                Btn(if (busy) "…" else if (side == "UP") "▲ BUY UP" else "▼ BUY DOWN", col, Modifier.weight(1f), enabled = !busy && cfg.mode == "paper", height = 44.dp) {
+                Btn(if (busy) "…" else if (side == "UP") "▲ BUY UP" else "▼ BUY DOWN", col, Modifier.weight(1f), enabled = !busy, height = 44.dp) {
                     if (cfg.mode == "live") act.confirmUser("LIVE: buy $side now on ${bv.mk.venue} for ${f2(maxOf(cfg.stake, minLive))} (real money)") { vm.manualBet(side) }
                     else vm.manualBet(side)
                 }

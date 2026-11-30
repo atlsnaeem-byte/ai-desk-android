@@ -367,7 +367,8 @@ class Btc5mStructBook(private val store: Store, val mk: Btc5mStruct.Mk = Btc5mSt
         // early mode: buy only BEFORE the round starts (the call was made from the candles at T-10 s); no entry window
         if (cfg.early && now >= T) return skip("round started before an early buy was possible: skipped")
         if (!cfg.early && (now - T) / 1000 > window(cfg)) return skip("entry window (${window(cfg)}s) passed: call ready ${(now - T) / 1000}s after the start")
-        liveBlock(mode)?.let { return skip(it) }
+        if (mode == "live" && !cfg.armed) return skip("LIVE not armed")
+        liveBlock(mode, cfg, api, pm)?.let { return skip(it) }
         if (mode == "paper" && !mk.pm) {
             if (!mk.bn) return skip("UNVERIFIED_SETTLEMENT: This model uses TWAP. Select ETH 5m 1s on Binance for its venue-aligned model.")
             if (api == null) return skip("INVALID_EXECUTION: Connect Binance Prediction credentials for executable paper quotes.")
@@ -379,8 +380,13 @@ class Btc5mStructBook(private val store: Store, val mk: Btc5mStruct.Mk = Btc5mSt
         return enter(T, c.side, p, cfg, api, pm, now, manual = false)
     }
 
-    private fun liveBlock(mode: String): String? =
-        if (mode == "live") LiveTrading.BLOCKED_REASON else null
+    private fun liveBlock(mode: String, cfg: Cfg, api: PredictionApi?, pm: PmTrader?): String? = when {
+        mode != "live" -> null
+        !mk.pm && api == null -> "LIVE needs a Binance Prediction API key"
+        mk.pm && pm == null -> "LIVE needs the Polymarket connection (key + wallet address)"
+        cfg.stake < (if (mk.pm) 1.0 else 1.5) -> "LIVE stake must be at least ${if (mk.pm) "1.00 USDC" else "1.50 USDT"}"
+        else -> null
+    }
 
     /**
      * Manual trade (build #47): the UP / DOWN buttons buy the CURRENT round at the base stake, in the market's mode (PAPER or LIVE),
@@ -392,7 +398,7 @@ class Btc5mStructBook(private val store: Store, val mk: Btc5mStruct.Mk = Btc5mSt
         if (side != "UP" && side != "DOWN") return Step(true, "unknown side $side")
         if (hasBet(T, mode) || (mode == "live" && marked(T))) return Step(true, "this round already has a ${mode.uppercase()} bet")
         if (now - T > mk.round - 20_000L) return Step(true, "less than 20 s left in this round: wait for the next one")
-        liveBlock(mode)?.let { return Step(true, it) }
+        liveBlock(mode, cfg, api, pm)?.let { return Step(true, it) }
         riskBlock(cfg, mode, now)?.let { return Step(true, "risk: $it") }
         return enter(T, side, null, cfg, api, pm, now, manual = true)
     }

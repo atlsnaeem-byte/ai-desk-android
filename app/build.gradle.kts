@@ -12,10 +12,11 @@ android {
         applicationId = "pk.aidesk.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = maxOf(55, System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 55)
-        versionName = "55"
+        versionCode = maxOf(56, System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 56)
+        versionName = "56"
     }
 
+    // Release signing from CI secrets only (the app's existing key, so the APK installs over the installed app).
     val signingVariables = listOf(
         "AIDESK_KEYSTORE_PATH", "AIDESK_STORE_PASSWORD", "AIDESK_KEY_ALIAS", "AIDESK_KEY_PASSWORD"
     )

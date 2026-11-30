@@ -70,7 +70,6 @@ class Binance(private val key: String? = null, private val secret: String? = nul
 
     fun request(method: String, path: String, params: Map<String, Any?> = emptyMap(), signed: Boolean = false,
                 host: String = base, retry1021: Boolean = true): Any {
-        if (method != "GET" && host != TESTNET && host != DEMO) LiveTrading.requireAuthorized()
         var q = enc(params)
         if (signed) {
             if (key.isNullOrBlank() || secret.isNullOrBlank()) throw BinanceException(0, null, "API key and secret are not set")
