@@ -218,10 +218,23 @@ class PmTrader(privateKey: String, wallet: String, val sigType: Int, private val
             else -> "2" to CTF
         }
         /** FOK BUY amounts in 6-decimal units for [usdt] at max price [px] (tick 0.01 rules: USDC 2 dp, shares 4 dp, rounded down). */
-        fun buyAmounts(usdt: Double, px: Double): Pair<BigInteger, BigInteger> {
+        fun buyAmounts(usdt: Double, px: Double): Pair<BigInteger, BigInteger> = buyAmounts(usdt, px, 0.01)
+        /** price decimals of a tick (0.1 -> 1, 0.01 -> 2, 0.001 -> 3, 0.0001 -> 4); amounts get price dp + 2 (py-clob-client rounding config) */
+        fun tickDp(tick: Double) = when { tick >= 0.1 -> 1; tick >= 0.01 -> 2; tick >= 0.001 -> 3; else -> 4 }
+        /** FOK BUY for any tick size: USDC 2 dp, shares (price dp + 2) dp, rounded down; price rounded to the tick. */
+        fun buyAmounts(usdt: Double, px: Double, tick: Double): Pair<BigInteger, BigInteger> {
+            val pd = tickDp(tick)
             val maker = BigDecimal.valueOf(usdt).setScale(2, RoundingMode.DOWN)
-            val price = BigDecimal.valueOf(px).setScale(2, RoundingMode.HALF_UP)
-            val taker = maker.divide(price, 4, RoundingMode.DOWN)
+            val price = BigDecimal.valueOf(px).setScale(pd, RoundingMode.HALF_UP)
+            val taker = maker.divide(price, pd + 2, RoundingMode.DOWN)
+            return maker.movePointRight(6).toBigIntegerExact() to taker.movePointRight(6).toBigIntegerExact()
+        }
+        /** FOK SELL of [shares] at least [minPx] each: maker = shares (2 dp), taker = USDC (price dp + 2), rounded down. */
+        fun sellAmounts(shares: Double, minPx: Double, tick: Double): Pair<BigInteger, BigInteger> {
+            val pd = tickDp(tick)
+            val maker = BigDecimal.valueOf(shares).setScale(2, RoundingMode.DOWN)
+            val price = BigDecimal.valueOf(minPx).setScale(pd, RoundingMode.DOWN)
+            val taker = maker.multiply(price).setScale(pd + 2, RoundingMode.DOWN)
             return maker.movePointRight(6).toBigIntegerExact() to taker.movePointRight(6).toBigIntegerExact()
         }
         /** "12.5" or 6-decimal "12500000" -> 12.5 */
@@ -276,21 +289,31 @@ class PmTrader(privateKey: String, wallet: String, val sigType: Int, private val
         return o.optString("balance").toBigDecimalOrNull()?.movePointLeft(6)?.toDouble()
     }
 
-    fun signedOrder(m: PmPublic.Market, token: String, usdt: Double, maxPx: Double, salt: Long, nowMs: Long): JSONObject {
-        val (mA, tA) = buyAmounts(usdt, maxPx)
-        val o = Eip712.Order(salt, maker, signer, token, mA, tA, 0, sigType, nowMs)
+    fun signedOrder(m: PmPublic.Market, token: String, usdt: Double, maxPx: Double, salt: Long, nowMs: Long): JSONObject =
+        signed(m, token, buyAmounts(usdt, maxPx), 0, salt, nowMs)
+
+    /** side 0 = BUY (amounts from buyAmounts), 1 = SELL (amounts from sellAmounts) */
+    fun signed(m: PmPublic.Market, token: String, amounts: Pair<BigInteger, BigInteger>, side: Int, salt: Long, nowMs: Long): JSONObject {
+        val (mA, tA) = amounts
+        val o = Eip712.Order(salt, maker, signer, token, mA, tA, side, sigType, nowMs)
         val (ver, ex) = exchangeOf(m)
         val dom = Eip712.domain("Polymarket CTF Exchange", ver, Eip712.CHAIN, ex)
         val sig = if (sigType == 3) Eip712.depositWalletSignature(o, dom, maker, cred) else Eip712.sign(Eip712.digest(dom, Eip712.orderHash(o)), cred)
         return JSONObject().put("salt", salt).put("maker", maker).put("signer", signer).put("tokenId", token)
-            .put("makerAmount", mA.toString()).put("takerAmount", tA.toString()).put("side", "BUY").put("signatureType", sigType)
+            .put("makerAmount", mA.toString()).put("takerAmount", tA.toString()).put("side", if (side == 1) "SELL" else "BUY").put("signatureType", sigType)
             .put("timestamp", nowMs.toString()).put("metadata", Eip712.ZERO32).put("builder", Eip712.ZERO32).put("expiration", "0").put("signature", sig)
     }
 
     /** FOK market BUY of [usdt] notional at most [maxPx] per share. Never retried here (the caller decides). */
-    fun buy(m: PmPublic.Market, token: String, usdt: Double, maxPx: Double): OrderRes {
-        val salt = (Math.random() * 1e12).toLong()
-        val body = JSONObject().put("order", signedOrder(m, token, usdt, maxPx, salt, System.currentTimeMillis()))
+    fun buy(m: PmPublic.Market, token: String, usdt: Double, maxPx: Double): OrderRes =
+        post(signed(m, token, buyAmounts(usdt, maxPx, m.tick), 0, (Math.random() * 1e12).toLong(), System.currentTimeMillis()))
+
+    /** FOK market SELL of [shares] at no less than [minPx] (copy bot exits). Never retried here. */
+    fun sell(m: PmPublic.Market, token: String, shares: Double, minPx: Double): OrderRes =
+        post(signed(m, token, sellAmounts(shares, minPx, m.tick), 1, (Math.random() * 1e12).toLong(), System.currentTimeMillis()))
+
+    private fun post(order: JSONObject): OrderRes {
+        val body = JSONObject().put("order", order)
             .put("owner", creds().key).put("orderType", "FOK").put("deferExec", false).toString()
         val path = "/order"
         val (st, txt) = PmPublic.http("POST", "${PmPublic.CLOB}$path", body, l2("POST", path, body))

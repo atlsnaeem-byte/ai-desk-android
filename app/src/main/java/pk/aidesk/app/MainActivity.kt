@@ -193,6 +193,7 @@ private fun MainNav(vm: AppVM, act: MainActivity) {
                     "positions" -> PositionsScreen(vm)
                     "journal" -> JournalScreen(vm)
                     "bots" -> BotsScreen(vm, act)
+                    "pmcopy" -> pk.aidesk.app.ui.PmCopyScreen(vm, act)
                     "settings" -> when (page) {
                         "apikey" -> ApiKeyPage(vm)
                         "logs" -> LogsPage(vm)
@@ -212,7 +213,7 @@ private fun MainNav(vm: AppVM, act: MainActivity) {
 @Composable
 private fun BottomNav(tab: String, onTab: (String) -> Unit) {
     Row(Modifier.fillMaxWidth().background(C.Panel).padding(vertical = 6.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-        val moreTabs = setOf("strats", "bots", "journal", "settings", "more")
+        val moreTabs = setOf("strats", "bots", "pmcopy", "journal", "settings", "more")
         for ((k, ic, label) in listOf(Triple("signals", "◎", "Signals"), Triple("predict", "◐", "Predict"), Triple("trade", "↗", "Trade"),
                 Triple("positions", "▤", "Positions"), Triple("more", "≡", "More"))) {
             val on = k == tab || (k == "more" && tab in moreTabs)
@@ -237,6 +238,7 @@ private fun MoreScreen(vm: AppVM) {
             for ((k, title, sub) in listOf(
                 Triple("strats", "Strategy", "Gold and rule-based strategies"),
                 Triple("bots", "Bots", "Short hunter and copy trading"),
+                Triple("pmcopy", "Polymarket copy", "Copy a Polymarket trader (testTopMis) · paper or live"),
                 Triple("journal", "Journal", "Past trades and signal results"),
                 Triple("settings", "Settings", "Mode, API key, risk, background service"))) {
                 pk.aidesk.app.ui.Card(Modifier.padding(bottom = 8.dp), onClick = { vm.tab.value = k; vm.page.value = null }) {
