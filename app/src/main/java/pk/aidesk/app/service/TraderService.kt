@@ -49,6 +49,9 @@ class TraderService : Service() {
         /** Bumped after every copy-trading poll. */
         val copyTicks = MutableStateFlow(0L)
         const val ACTION_COPY = "pk.aidesk.COPY"
+        const val ACTION_PMCOPY = "pk.aidesk.PMCOPY"
+        /** Bumped after every Polymarket copy poll. */
+        val pmCopyTicks = MutableStateFlow(0L)
         const val ACTION_MANUAL = "pk.aidesk.MANUAL"
         const val ACTION_PUMPS = "pk.aidesk.PUMPS"
         /** Bumped after every manual-order watch. */
@@ -108,6 +111,7 @@ class TraderService : Service() {
             ACTION_REFRESH -> Notifier.updateStatus(this, engine)
             ACTION_CYCLE -> runCycle()
             ACTION_COPY -> { copyBot.resetBaseline(); ensureCopyLoop() }
+            ACTION_PMCOPY -> ensurePmCopyLoop()
             ACTION_MANUAL -> ensureManualLoop()
             ACTION_PUMPS -> { ensurePumpLoop(); runCycle() }
             else -> { // start / restart: catch up if the last scan is from an earlier bar
@@ -116,6 +120,7 @@ class TraderService : Service() {
             }
         }
         ensureCopyLoop()
+        ensurePmCopyLoop()
         ensureManualLoop()
         ensurePumpLoop()
         ensureStructLoop()
@@ -568,6 +573,34 @@ class TraderService : Service() {
     }
 
     fun resetCopyBaseline() = copyBot.resetBaseline()
+
+    // ------------------------------------------------------------------ Polymarket copy loop (V57)
+    private var pmCopyJob: Job? = null
+    private val pmCopy by lazy { pk.aidesk.app.core.PmCopy(engine.store) }
+
+    /** Polls the followed Polymarket wallet every pollSec while the bot is on (or still settles open positions every 2 min). */
+    fun ensurePmCopyLoop() {
+        if (pmCopyJob?.isActive == true) return
+        pmCopyJob = scope.launch {
+            var idle = 0
+            while (isActive) {
+                val cc = pmCopy.cfg()
+                val hasOpen = pmCopy.state(cc.mode).open().isNotEmpty()
+                if (!cc.enabled && !hasOpen) { if (++idle > 3) break; delay(30_000); continue }
+                idle = 0
+                if (cc.enabled) holdCopyWakeLock()
+                try {
+                    val pm = if (cc.mode == "live") pk.aidesk.app.core.PmTrader.fromStore(engine.store) else null
+                    val ev = pmCopy.step(pm)
+                    ev.forEach { Notifier.event(this@TraderService, engine, it, cat = "copy") }
+                } catch (e: Exception) {
+                    engine.store.log("ERROR", "Polymarket copy: ${e.message ?: e.javaClass.simpleName}")
+                }
+                pmCopyTicks.value = System.currentTimeMillis()
+                delay(if (cc.enabled) cc.pollSec.coerceIn(5, 120) * 1000L else 120_000L)
+            }
+        }
+    }
 
     private fun alarmIntent(): PendingIntent = PendingIntent.getBroadcast(
         this, 1, Intent(this, AlarmReceiver::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)

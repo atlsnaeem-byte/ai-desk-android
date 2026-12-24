@@ -81,6 +81,7 @@ class AppVM(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.Main) { TraderService.ticks.collect { reload(); if (journalView.value == "signals") loadSigLog() } }
         viewModelScope.launch(Dispatchers.Main) { TraderService.copyTicks.collect { if (tab.value == "bots" && botTab.value == "copy") loadCopy(false) } }
         viewModelScope.launch(Dispatchers.Main) { TraderService.manualTicks.collect { if (tab.value == "trade") loadManual() } }
+        viewModelScope.launch(Dispatchers.Main) { TraderService.pmCopyTicks.collect { if (tab.value == "pmcopy") loadPmCopy() } }
         loadJournal()
     }
 
@@ -571,6 +572,40 @@ class AppVM(app: Application) : AndroidViewModel(app) {
             }.getOrElse { e -> "Failed: ${(e as? pk.aidesk.app.core.BinanceException)?.msg ?: e.message}" }
         }
     }
+    // ---- Polymarket COPY bot (V57): follow one Polymarket wallet, paper or live
+    val pmCopy by lazy { pk.aidesk.app.core.PmCopy(store) }
+    val pmCopyCfg = MutableStateFlow(pk.aidesk.app.core.PmCopy.Cfg())
+    val pmCopySt = MutableStateFlow<pk.aidesk.app.core.PmCopy.St?>(null)
+    val pmCopyTarget = MutableStateFlow<List<org.json.JSONObject>>(emptyList())
+    val pmCopyTargetErr = MutableStateFlow<String?>(null)
+    fun pmKeyHint(): String? = pmHint()
+    fun loadPmCopy() = viewModelScope.launch {
+        val (c, s) = withContext(Dispatchers.IO) { pmCopy.cfg().let { it to pmCopy.state(it.mode) } }
+        pmCopyCfg.value = c; pmCopySt.value = s
+    }
+    fun loadPmTarget() = viewModelScope.launch {
+        val w = pmCopyCfg.value.target
+        runCatching { withContext(Dispatchers.IO) { pmCopy.targetTrades(w) } }
+            .onSuccess { pmCopyTarget.value = it; pmCopyTargetErr.value = null }
+            .onFailure { pmCopyTargetErr.value = it.message }
+    }
+    fun savePmCopy(c: pk.aidesk.app.core.PmCopy.Cfg) = viewModelScope.launch {
+        withContext(Dispatchers.IO) { pmCopy.saveCfg(c) }
+        pmCopyCfg.value = c
+        TraderService.start(getApplication(), TraderService.ACTION_PMCOPY)
+        loadPmCopy()
+    }
+    /** one poll from the screen (works also when the background service is off) */
+    fun stepPmCopy() = viewModelScope.launch {
+        withContext(Dispatchers.IO) {
+            if (TraderService.running.value) return@withContext
+            val pm = if (pmCopy.cfg().mode == "live") pk.aidesk.app.core.PmTrader.fromStore(store) else null
+            pmCopy.step(pm)
+        }
+        loadPmCopy()
+    }
+    fun resetPmPaper() = viewModelScope.launch { withContext(Dispatchers.IO) { pmCopy.resetPaper() }; loadPmCopy(); toast.value = "Paper copy account reset" }
+
     // ---- Polymarket connection (build #47): signer private key + account wallet address + wallet type, encrypted on the phone
     /** wallet address shown instead of the key (never show any part of a private key) */
     private fun pmHint(): String? = store.keys("polymarket")?.second?.split("|")?.let { p ->

@@ -40,16 +40,16 @@ jobs:
             trap 'rm -f "$AIDESK_KEYSTORE_PATH"' EXIT
             printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$AIDESK_KEYSTORE_PATH"
             gradle :app:assembleRelease --stacktrace
-            cp app/build/outputs/apk/release/app-release.apk AI-Desk-Quant-Pro-V56.apk
+            cp app/build/outputs/apk/release/app-release.apk AI-Desk-Quant-Pro-V57.apk
           else
             unset AIDESK_STORE_PASSWORD AIDESK_KEY_ALIAS AIDESK_KEY_PASSWORD
             gradle :app:assembleDebug --stacktrace
-            cp app/build/outputs/apk/debug/app-debug.apk AI-Desk-Quant-Pro-V56-test.apk
+            cp app/build/outputs/apk/debug/app-debug.apk AI-Desk-Quant-Pro-V57-test.apk
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: AI-Desk-Quant-Pro-V56
-          path: AI-Desk-Quant-Pro-V56*.apk
+          name: AI-Desk-Quant-Pro-V57
+          path: AI-Desk-Quant-Pro-V57*.apk
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()

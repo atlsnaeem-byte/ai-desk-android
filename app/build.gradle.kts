@@ -12,8 +12,8 @@ android {
         applicationId = "pk.aidesk.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = maxOf(56, System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 56)
-        versionName = "56"
+        versionCode = maxOf(57, System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 57)
+        versionName = "57"
     }
 
     // Release signing from CI secrets only (the app's existing key, so the APK installs over the installed app).

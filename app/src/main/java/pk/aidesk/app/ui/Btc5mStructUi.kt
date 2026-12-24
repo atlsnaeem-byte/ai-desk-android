@@ -737,7 +737,7 @@ private fun HourClusters(cfg: Btc5mStructBook.Cfg, save: (Int) -> Unit) {
  * money, from the profile menu on polymarket.com) and the wallet type. Stored encrypted on this phone; never shown again.
  */
 @Composable
-private fun PmKeyBox(vm: AppVM, hint: String?) {
+internal fun PmKeyBox(vm: AppVM, hint: String?) {
     val info by vm.pmInfo.collectAsState()
     var open by remember { mutableStateOf(false) }
     var k by remember { mutableStateOf("") }
