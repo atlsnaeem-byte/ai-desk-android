@@ -9,11 +9,11 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "pk.aidesk.app"
+        applicationId = "pk.aidesk.copy"
         minSdk = 26
         targetSdk = 35
-        versionCode = maxOf(57, System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 57)
-        versionName = "57"
+        versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
+        versionName = "1.0"
     }
 
     // Release signing from CI secrets only (the app's existing key, so the APK installs over the installed app).
@@ -73,8 +73,6 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("androidx.biometric:biometric:1.1.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
-    // Polymarket orders: keccak-256 + secp256k1 signatures (EIP-712)
-    implementation("org.web3j:crypto:4.10.3")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")

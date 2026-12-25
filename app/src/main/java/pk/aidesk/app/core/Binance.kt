@@ -20,7 +20,7 @@ class BinanceException(val status: Int, val code: Int?, val msg: String) :
 data class Filters(val step: Double, val minQty: Double, val tick: Double, val minNotional: Double)
 
 /** Port of binance_api.py: USDT-M futures REST client (public + signed). */
-class Binance(private val key: String? = null, private val secret: String? = null, var base: String = MAINNET) {
+open class Binance(private val key: String? = null, private val secret: String? = null, var base: String = MAINNET) {
     companion object {
         const val MAINNET = "https://fapi.binance.com"
         const val TESTNET = "https://testnet.binancefuture.com"
@@ -50,7 +50,7 @@ class Binance(private val key: String? = null, private val secret: String? = nul
         return (System.currentTimeMillis() + offsetMs - 500).toLong()
     }
 
-    fun nowMs(): Long = (System.currentTimeMillis() + offsetMs).toLong()
+    open fun nowMs(): Long = (System.currentTimeMillis() + offsetMs).toLong()
 
     private fun http(method: String, url: String): Pair<Int, String> {
         val c = URL(url).openConnection() as HttpURLConnection
@@ -158,16 +158,16 @@ class Binance(private val key: String? = null, private val secret: String? = nul
         )
     }
 
-    fun markPrices(): Map<String, Double> {
+    open fun markPrices(): Map<String, Double> {
         val a = get("/fapi/v1/premiumIndex") as JSONArray
         return (0 until a.length()).associate { a.getJSONObject(it).let { o -> o.getString("symbol") to o.getString("markPrice").toDouble() } }
     }
 
-    fun markPrice(symbol: String) =
+    open fun markPrice(symbol: String): Double =
         (get("/fapi/v1/premiumIndex", mapOf("symbol" to symbol)) as JSONObject).getString("markPrice").toDouble()
 
     /** symbol -> exchangeInfo entry (cached; fresh = re-download, e.g. to see new listings). */
-    fun exchangeInfo(fresh: Boolean = false): Map<String, JSONObject> {
+    open fun exchangeInfo(fresh: Boolean = false): Map<String, JSONObject> {
         if (!fresh) info?.let { return it }
         val a = (get("/fapi/v1/exchangeInfo") as JSONObject).getJSONArray("symbols")
         return (0 until a.length()).associate { a.getJSONObject(it).let { o -> o.getString("symbol") to o } }.also { info = it }
@@ -225,11 +225,11 @@ class Binance(private val key: String? = null, private val secret: String? = nul
     }
 
     /** (margin balance, available) */
-    fun equity(): Pair<Double, Double> = account().let {
+    open fun equity(): Pair<Double, Double> = account().let {
         it.getString("totalMarginBalance").toDouble() to it.getString("availableBalance").toDouble()
     }
 
-    fun positions(): Map<String, JSONObject> {
+    open fun positions(): Map<String, JSONObject> {
         val a = try {
             signed("GET", "/fapi/v2/positionRisk") as JSONArray
         } catch (e: BinanceException) {
@@ -250,9 +250,9 @@ class Binance(private val key: String? = null, private val secret: String? = nul
         if (e.code != -4059) throw e else null
     }
 
-    fun setLeverage(symbol: String, lev: Int) = signed("POST", "/fapi/v1/leverage", mapOf("symbol" to symbol, "leverage" to lev))
+    open fun setLeverage(symbol: String, lev: Int): Any = signed("POST", "/fapi/v1/leverage", mapOf("symbol" to symbol, "leverage" to lev))
 
-    fun setMarginType(symbol: String, type: String) = try {
+    open fun setMarginType(symbol: String, type: String): Any? = try {
         signed("POST", "/fapi/v1/marginType", mapOf("symbol" to symbol, "marginType" to type))
     } catch (e: BinanceException) {
         if (e.code != -4046) throw e else null
@@ -269,7 +269,7 @@ class Binance(private val key: String? = null, private val secret: String? = nul
     }
 
     /** Realized PnL + commission + funding since startMs (everything a closed bot trade earned or paid). */
-    fun incomeSince(symbol: String, startMs: Long): Double {
+    open fun incomeSince(symbol: String, startMs: Long): Double {
         val a = signed("GET", "/fapi/v1/income", mapOf("symbol" to symbol, "startTime" to startMs, "limit" to 1000)) as JSONArray
         var s = 0.0
         for (i in 0 until a.length()) {
@@ -280,12 +280,12 @@ class Binance(private val key: String? = null, private val secret: String? = nul
     }
 
     // ---------------------------------------------------------------- orders
-    fun marketOrder(symbol: String, side: String, qty: String, reduceOnly: Boolean = false) =
+    open fun marketOrder(symbol: String, side: String, qty: String, reduceOnly: Boolean = false): JSONObject =
         signed("POST", "/fapi/v1/order", mapOf("symbol" to symbol, "side" to side, "type" to "MARKET", "quantity" to qty,
             "reduceOnly" to (if (reduceOnly) "true" else null), "newOrderRespType" to "RESULT")) as JSONObject
 
     /** STOP_MARKET / TAKE_PROFIT_MARKET closing the whole position (Algo endpoint, legacy fallback). */
-    fun closeTrigger(symbol: String, side: String, kind: String, trigger: String): Any {
+    open fun closeTrigger(symbol: String, side: String, kind: String, trigger: String): Any {
         val b = mapOf("symbol" to symbol, "side" to side, "type" to kind, "closePosition" to "true", "workingType" to "MARK_PRICE")
         return try {
             signed("POST", "/fapi/v1/algoOrder", b + mapOf("algoType" to "CONDITIONAL", "triggerPrice" to trigger))
@@ -315,7 +315,7 @@ class Binance(private val key: String? = null, private val secret: String? = nul
     /** Add isolated margin to a position (type 1 = add). */
     fun addMargin(symbol: String, amount: String) = signed("POST", "/fapi/v1/positionMargin", mapOf("symbol" to symbol, "amount" to amount, "type" to 1))
 
-    fun cancelAll(symbol: String) {
+    open fun cancelAll(symbol: String) {
         for (p in listOf("/fapi/v1/allOpenOrders", "/fapi/v1/algoOpenOrders")) {
             runCatching { signed("DELETE", p, mapOf("symbol" to symbol)) }
         }

@@ -55,11 +55,6 @@ class TaScanner(private val store: Store) {
 
     fun clearClosed() = save(all().filter { it.active })
 
-    /** Auto-trade course setups (on by default): stored in ta_cfg.json. */
-    var auto: Boolean
-        get() = store.readObj("ta_cfg.json")?.optBoolean("auto", true) ?: true
-        set(v) { store.writeObj("ta_cfg.json", (store.readObj("ta_cfg.json") ?: JSONObject()).put("auto", v)) }
-
     /** What one scan produced: notifications, new signals (to trade) and signals that just hit their time exit (to close). */
     class StepResult(val events: List<Event>, val opened: List<TaSignal>, val timeExits: List<TaSignal>)
 

@@ -127,141 +127,50 @@ fun SettingsScreen(vm: AppVM, act: MainActivity) {
     val cfg by vm.config.collectAsState()
     val running by TraderService.running.collectAsState()
     var liveAsk by remember { mutableStateOf(false) }
+    var tick by remember { mutableIntStateOf(0) }
     val ctx = LocalContext.current
-    val meta = vm.engine.model.meta
-    val oos = meta.optJSONObject("oos_metrics")
-
-    fun save(c: Config) = vm.saveConfig(c)
-
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { tick++ }
     Column(Modifier.fillMaxSize()) {
         TopBar(vm, "Settings")
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp)) {
             SectionTitle("Mode")
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                for (m in listOf("paper", "testnet", "live")) {
+                for (m in listOf("paper", "live")) {
                     val on = cfg.mode == m
-                    Box(Modifier.weight(1f).height(40.dp).clip(RoundedCornerShape(8.dp)).background(if (on) C.mode(m) else C.Panel)
+                    Box(Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(8.dp)).background(if (on) C.mode(m) else C.Panel)
                         .clickable {
                             if (m == cfg.mode) return@clickable
-                            if (m == "live") liveAsk = true
-                            else save(cfg.copy(mode = m, auto = false)).also { vm.toast.value = "Mode: ${m.uppercase()}. Auto is off; turn it on when ready." }
+                            val block = vm.modeBlock(m)
+                            if (block != null) vm.toast.value = block
+                            else if (m == "live") liveAsk = true
+                            else vm.setMode("paper")
                         }, contentAlignment = Alignment.Center) {
-                        T(m.replaceFirstChar { it.uppercase() }, 14.sp, if (on) C.Bg else C.Muted, FontWeight.Bold)
+                        T(if (m == "paper") "Paper (practice)" else "Live (real money)", 14.sp, if (on) C.Bg else C.Muted, FontWeight.Bold)
                     }
                 }
             }
-            T("Changing mode turns auto off. Open trades in the old mode keep their TP/SL on Binance.", 11.sp, C.Muted,
+            T("Live uses the USDT in your Binance Futures wallet. Changing mode switches copying off; turn it on again on the Copy tab.", 11.sp, C.Muted,
                 modifier = Modifier.padding(top = 4.dp))
 
-            SectionTitle("Auto-trading")
-            SwitchRow("Auto-trade", if (cfg.auto) "The app opens trades by itself (${cfg.mode.uppercase()})" else "Off: alerts only, you tap Take", cfg.auto) { on ->
-                if (on && cfg.mode == "live") act.confirmUser("Start LIVE auto-trading") { save(vm.config.value.copy(auto = true)) }
-                else save(cfg.copy(auto = on))
-            }
-
-            SectionTitle("Alerts")
-            SliderRow("Sound only when win chance >=", cfg.soundMinProb.toFloat(), 50f..80f, 29, { "${it.toInt()}%" }, C.Green,
-                "Below this, notifications are silent.") { save(vm.config.value.copy(soundMinProb = it.toInt().toDouble())) }
-            val qOn = cfg.quietStart >= 0
-            SwitchRow("Quiet hours", if (qOn) "No sound ${"%02d".format(cfg.quietStart)}:00 - ${"%02d".format(cfg.quietEnd)}:00 PKT" else "Off", qOn) {
-                save(cfg.copy(quietStart = if (it) 1 else -1, quietEnd = if (it) 8 else -1))
-            }
-            if (qOn) {
-                Stepper("Quiet from", "%02d:00".format(cfg.quietStart), onMinus = { save(cfg.copy(quietStart = (cfg.quietStart + 23) % 24)) },
-                    onPlus = { save(cfg.copy(quietStart = (cfg.quietStart + 1) % 24)) })
-                Stepper("Quiet until", "%02d:00".format(cfg.quietEnd), onMinus = { save(cfg.copy(quietEnd = (cfg.quietEnd + 23) % 24)) },
-                    onPlus = { save(cfg.copy(quietEnd = (cfg.quietEnd + 1) % 24)) })
-            }
-
-            SectionTitle("Notifications")
-            run {
-                val ctx = androidx.compose.ui.platform.LocalContext.current
-                var tick by androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(0) }
-                for ((cat, label) in pk.aidesk.app.service.Notifier.CATS) {
-                    val on = tick.let { pk.aidesk.app.service.Notifier.enabled(ctx, cat) }
-                    SwitchRow(label, if (on) "On" else "Off: no notifications from this part (errors still notify)", on) {
-                        pk.aidesk.app.service.Notifier.setEnabled(ctx, cat, it); tick++
-                    }
-                }
-            }
-
-            SectionTitle("Trading")
-            SliderRow("Min EV (signal strength)", cfg.minEvR.toFloat(), 0f..1f, 19, { String.format(Locale.US, "%+.2fR", it) }, C.Blue,
-                "A signal is STRONG (and auto-traded) only when its expected value is at least this. " +
-                    "Default +0.15R (backtested). Lower = more trades with a thinner edge; higher = fewer, stronger trades.") {
-                save(vm.config.value.copy(minEvR = Math.round(it * 20) / 20.0))
-            }
-            Stepper("Risk per trade", "${pctTxt(cfg.riskPct)}%", "Share of equity lost if the stop-loss is hit. Tap the number to type any value." +
-                if (cfg.riskPct > cfg.dailyLossPct) " Above your daily loss limit: one loss pauses auto for the day." else "", C.Amber,
-                onMinus = { save(cfg.copy(riskPct = (cfg.riskPct - 1).coerceAtLeast(0.1))) },
-                onPlus = { save(cfg.copy(riskPct = (cfg.riskPct + 1).coerceAtMost(100.0))) },
-                onSet = { save(vm.config.value.copy(riskPct = it.coerceIn(0.1, 100.0))) })
-            Stepper("Leverage", "${cfg.leverage}x", "Applied on Binance at the next scan (Binance max is 125x, less on small coins)",
-                onMinus = { save(cfg.copy(leverage = (cfg.leverage - 1).coerceAtLeast(1))) },
-                onPlus = { save(cfg.copy(leverage = (cfg.leverage + 1).coerceAtMost(125))) },
-                onSet = { save(vm.config.value.copy(leverage = it.toInt().coerceIn(1, 125))) })
-            RowBox {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    T("Margin type", 14.sp, modifier = Modifier.weight(1f))
-                    for (t in listOf("ISOLATED", "CROSSED")) {
-                        Pill(t.lowercase(), if (cfg.marginType == t) C.Blue else C.Muted, filled = cfg.marginType == t) { save(cfg.copy(marginType = t)) }
-                        HGap(6.dp)
-                    }
-                }
-            }
-            Stepper("Max open positions", "${cfg.maxOpen}", onMinus = { save(cfg.copy(maxOpen = (cfg.maxOpen - 1).coerceAtLeast(1))) },
-                onPlus = { save(cfg.copy(maxOpen = cfg.maxOpen + 1)) }, onSet = { save(vm.config.value.copy(maxOpen = it.toInt().coerceAtLeast(1))) })
-            Stepper("Daily loss limit", "-${cfg.dailyLossPct}%", "Pauses auto entries until midnight PKT", C.Red,
-                onMinus = { save(cfg.copy(dailyLossPct = (cfg.dailyLossPct - 1).coerceAtLeast(1.0))) },
-                onPlus = { save(cfg.copy(dailyLossPct = (cfg.dailyLossPct + 1).coerceAtMost(100.0))) },
-                onSet = { save(vm.config.value.copy(dailyLossPct = it.coerceIn(0.5, 100.0))) })
-            Stepper("Daily profit target", "+${cfg.dailyProfitPct}%", "Pauses auto entries when reached", C.Green,
-                onMinus = { save(cfg.copy(dailyProfitPct = (cfg.dailyProfitPct - 1).coerceAtLeast(1.0))) },
-                onPlus = { save(cfg.copy(dailyProfitPct = cfg.dailyProfitPct + 1)) },
-                onSet = { save(vm.config.value.copy(dailyProfitPct = it.coerceAtLeast(0.5))) })
-            Stepper("Daily loss limit (USDT)", if (cfg.dailyLossUsdt > 0) "-${pctTxt(cfg.dailyLossUsdt)} USDT" else "off",
-                "Pauses auto entries when today's loss reaches this amount, whichever limit comes first. Tap to type; 0 = off.", C.Red,
-                onMinus = { save(cfg.copy(dailyLossUsdt = (cfg.dailyLossUsdt - 1).coerceAtLeast(0.0))) },
-                onPlus = { save(cfg.copy(dailyLossUsdt = cfg.dailyLossUsdt + 1)) },
-                onSet = { save(vm.config.value.copy(dailyLossUsdt = it.coerceAtLeast(0.0))) })
-            Stepper("Daily profit target (USDT)", if (cfg.dailyProfitUsdt > 0) "+${pctTxt(cfg.dailyProfitUsdt)} USDT" else "off",
-                "Pauses auto entries when today's profit reaches this amount. Tap to type; 0 = off.", C.Green,
-                onMinus = { save(cfg.copy(dailyProfitUsdt = (cfg.dailyProfitUsdt - 1).coerceAtLeast(0.0))) },
-                onPlus = { save(cfg.copy(dailyProfitUsdt = cfg.dailyProfitUsdt + 1)) },
-                onSet = { save(vm.config.value.copy(dailyProfitUsdt = it.coerceAtLeast(0.0))) })
-            T("Limits are checked every 15 minutes on the account equity. In LIVE / testnet they also pause new auto entries of the Short and Pump hunters; " +
-                "open positions keep their SL / TP.", 11.sp, C.Muted, modifier = Modifier.padding(top = 2.dp))
-
-            SectionTitle("Data (Excel and AI learning)")
-            val nHist by vm.historyCount.collectAsState()
-            LaunchedEffect(Unit) { vm.loadHistoryCount() }
-            LinkRow("Export trade history (CSV)", "$nHist recorded", C.Blue) { act.exportCsv("trades") }
-            LinkRow("Export AI signal results (CSV)", "", C.Blue) { act.exportCsv("signals") }
-            T("Every closed trade of every bot is recorded with the market before entry (24h / 3d / 7d move, volume, ATR, RSI, BTC move, " +
-                "funding, coin age) and its best / worst move while open. Older trades are included without these. Opens in Excel; " +
-                "send the file to the laptop so the AI can learn from it.", 11.sp, C.Muted, modifier = Modifier.padding(top = 2.dp))
-
             SectionTitle("Binance")
-            LinkRow("API key", vm.engine.store.keyHint("live")?.let { "live $it" } ?: "not set", if (vm.engine.store.keyHint("live") != null) C.Green else C.Amber) { vm.page.value = "apikey" }
+            val hint = tick.let { vm.engine.store.keyHint("live") }
+            LinkRow("API key", hint ?: "not set", if (hint != null) C.Green else C.Amber) { vm.page.value = "apikey" }
             LinkRow("Switch account to One-way mode", "") { vm.oneWay() }
 
-            SectionTitle("System")
-            LinkRow("Tokens", "${cfg.symbols.size} of ${Config.DEFAULT_SYMBOLS.size}") { vm.page.value = "symbols" }
-            RowBox {
-                Column {
-                    T("Model", 14.sp)
-                    T("Trained ${meta.optString("trained_at").take(10)}  -  AUC ${String.format(Locale.US, "%.2f", oos?.optDouble("auc_long") ?: 0.0)}" +
-                        "  -  backtest ${String.format(Locale.US, "%+.1f", oos?.optDouble("return_pct") ?: 0.0)}% / max DD ${String.format(Locale.US, "%.1f", oos?.optDouble("max_dd_pct") ?: 0.0)}%",
-                        11.sp, C.Muted)
-                    T("The edge is small. Results are not guaranteed.", 11.sp, C.Muted)
-                }
+            SectionTitle("Notifications")
+            for ((cat, label) in pk.aidesk.app.service.Notifier.CATS) {
+                val on = tick.let { pk.aidesk.app.service.Notifier.enabled(ctx, cat) }
+                SwitchRow(label, if (on) null else "Off (errors still notify)", on) { pk.aidesk.app.service.Notifier.setEnabled(ctx, cat, it); tick++ }
             }
+
+            SectionTitle("Phone")
+            LinkRow("Background service", if (running) "running" else "stopped, tap to start", if (running) C.Green else C.Amber) { TraderService.start(ctx) }
+            LinkRow("Battery: unrestricted", if (tick.let { batteryOk(ctx) }) "OK" else "fix", if (batteryOk(ctx)) C.Green else C.Amber) { openBattery(ctx) }
+            LinkRow("Exact alarms", if (tick.let { alarmsOk(ctx) }) "OK" else "fix", if (alarmsOk(ctx)) C.Green else C.Amber) { openAlarms(ctx) }
             LinkRow("Activity log", "") { vm.loadLogs(); vm.page.value = "logs" }
-            var bgOn by remember { mutableStateOf(TraderService.bgEnabled(ctx)) }
-            SwitchRow("Run in background", if (bgOn) "Yes: signals, alerts and auto-trading continue when the app is closed (service ${if (running) "running" else "stopped"})"
-                else "No: everything runs only while the app is open", bgOn) { bgOn = it; TraderService.setBgEnabled(ctx, it) }
-            LinkRow("Battery: unrestricted", if (batteryOk(ctx)) "OK" else "fix", if (batteryOk(ctx)) C.Green else C.Amber) { openBattery(ctx) }
-            LinkRow("Exact alarms", if (alarmsOk(ctx)) "OK" else "fix", if (alarmsOk(ctx)) C.Green else C.Amber) { openAlarms(ctx) }
+            LinkRow("Reset paper account", "") { vm.resetPaper() }
+            T("Copying only works while the phone is on, online and this service is running. In live mode the emergency stop is kept on Binance, " +
+                "so it still works when the phone is off, but a trader's normal exit is then missed.", 11.sp, C.Muted, modifier = Modifier.padding(top = 4.dp))
             Gap(24.dp)
         }
     }
@@ -272,18 +181,14 @@ fun SettingsScreen(vm: AppVM, act: MainActivity) {
             title = { Text("Switch to LIVE (real money)?") },
             text = {
                 Column {
-                    Text("Trades will use your real Binance balance. Type LIVE to confirm.")
+                    Text("Copies will use the real USDT in your Binance Futures wallet and you can lose it. Type LIVE to confirm.")
                     Gap(8.dp)
                     OutlinedTextField(typed, { typed = it }, singleLine = true, colors = fieldColors())
                 }
             },
             confirmButton = {
                 TextButton({
-                    if (typed.trim().uppercase() == "LIVE") act.confirmUser("Switch to LIVE trading") {
-                        save(vm.config.value.copy(mode = "live", auto = false))
-                        vm.toast.value = "LIVE mode. Turn on Auto-trade when you are ready."
-                        liveAsk = false
-                    }
+                    act.confirmUser("Switch to LIVE trading") { vm.setMode("live"); liveAsk = false }
                 }, enabled = typed.trim().uppercase() == "LIVE") { Text("Switch to LIVE", color = C.Red) }
             },
             dismissButton = { TextButton({ liveAsk = false }) { Text("Cancel") } })
@@ -315,7 +220,7 @@ fun openAlarms(ctx: Context) {
 // ------------------------------------------------------------------ sub pages
 @Composable
 fun ApiKeyPage(vm: AppVM) {
-    var mode by remember { mutableStateOf("live") }
+    val mode = "live"
     var key by remember(mode) { mutableStateOf("") }
     var secret by remember(mode) { mutableStateOf("") }
     val busy by vm.busy.collectAsState()
@@ -326,11 +231,6 @@ fun ApiKeyPage(vm: AppVM) {
     Column(Modifier.fillMaxSize()) {
         TopBar(vm, "API key") { vm.page.value = null }
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Pill("Live", if (mode == "live") C.Red else C.Muted, filled = mode == "live") { mode = "live"; result = null }
-                Pill("Testnet", if (mode == "testnet") C.Amber else C.Muted, filled = mode == "testnet") { mode = "testnet"; result = null }
-            }
-            Gap(10.dp)
             Card {
                 KV("Saved key", hint ?: "none", if (hint != null) C.Green else C.Amber)
                 T("Stored encrypted with the Android Keystore. The secret is never shown again.", 11.sp, C.Muted)
@@ -377,77 +277,48 @@ fun LogsPage(vm: AppVM) {
     }
 }
 
-@Composable
-fun SymbolsPage(vm: AppVM) {
-    val cfg by vm.config.collectAsState()
-    Column(Modifier.fillMaxSize()) {
-        TopBar(vm, "Tokens") { vm.page.value = null }
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp)) {
-            T("The model was trained on these 10 tokens.", 12.sp, C.Muted)
-            Gap(6.dp)
-            for (s in Config.DEFAULT_SYMBOLS) {
-                SwitchRow(s, null, s in cfg.symbols) { on ->
-                    val next = if (on) Config.DEFAULT_SYMBOLS.filter { it in cfg.symbols || it == s } else cfg.symbols - s
-                    if (next.isNotEmpty()) vm.saveConfig(cfg.copy(symbols = next))
-                }
-            }
-            Gap(24.dp)
-        }
-    }
-}
-
 // ------------------------------------------------------------------ first run
 @Composable
-fun SetupScreen(vm: AppVM, act: MainActivity) {
+fun SetupScreen(vm: AppVM) {
     val ctx = LocalContext.current
     var tick by remember { mutableIntStateOf(0) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { tick++ }
     val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { tick++ }
-    val t = tick // re-read state after returning from system screens
-    val steps = listOf(
-        Triple("Notifications allowed", "needed for alerts and trade reports", notifOk(ctx)),
-        Triple("Battery: unrestricted", "so Android does not stop the scanner", batteryOk(ctx)),
-        Triple("Exact alarms", "wake at each 15-minute close", alarmsOk(ctx)),
-    )
-    var keyPage by remember { mutableStateOf(false) }
-    if (keyPage) {
-        Column(Modifier.fillMaxSize()) {
-            Box(Modifier.weight(1f)) { ApiKeyPage(vm) }
-            Btn("Done", C.Blue, Modifier.padding(12.dp)) { keyPage = false; tick++ }
-        }
-        return
+    val steps = tick.let {
+        listOf(
+            Triple("Notifications allowed", "to tell you when a copy opens or closes", notifOk(ctx)),
+            Triple("Battery: unrestricted", "so Android does not stop copying", batteryOk(ctx)),
+            Triple("Exact alarms", "wakes the signal scanner on time", alarmsOk(ctx)),
+        )
     }
     Column(Modifier.fillMaxSize().padding(16.dp)) {
-        T("Set up AI Desk", 22.sp, C.Txt, FontWeight.Bold)
-        T("${steps.count { it.third }} of ${steps.size} done" + if (t < 0) "" else "", 12.sp, C.Muted)
+        T("Set up AI Desk Copy", 22.sp, C.Txt, FontWeight.Bold)
         Gap(16.dp)
         steps.forEachIndexed { i, (title, sub, ok) ->
-            val firstTodo = steps.indexOfFirst { !it.third } == i
             Row(Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(RoundedCornerShape(10.dp)).background(C.Panel)
-                .then(if (firstTodo) Modifier.border(1.dp, C.Blue, RoundedCornerShape(10.dp)) else Modifier)
+                .border(1.dp, if (ok) C.Border else C.Blue, RoundedCornerShape(10.dp))
                 .clickable {
                     when (i) {
                         0 -> if (Build.VERSION.SDK_INT >= 33) notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                         1 -> openBattery(ctx)
-                        2 -> openAlarms(ctx)
-                        3 -> keyPage = true
+                        else -> openAlarms(ctx)
                     }
                 }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(26.dp).clip(CircleShape).background(if (ok) C.Green else if (firstTodo) C.Blue else C.Dim), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(26.dp).clip(CircleShape).background(if (ok) C.Green else C.Blue), contentAlignment = Alignment.Center) {
                     T(if (ok) "✓" else "${i + 1}", 13.sp, C.Bg, FontWeight.Bold)
                 }
                 HGap(12.dp)
-                Column(Modifier.weight(1f)) { T(title, 15.sp, if (ok || firstTodo) C.Txt else C.Muted, FontWeight.Bold); T(sub, 12.sp, C.Muted) }
+                Column(Modifier.weight(1f)) { T(title, 15.sp, C.Txt, FontWeight.Bold); T(sub, 12.sp, C.Muted) }
                 if (!ok) T("Fix", 13.sp, C.Blue, FontWeight.Bold)
             }
         }
         Box(Modifier.weight(1f))
-        T("You start in PAPER mode: no API key needed. Add your Binance API key later in Settings > API key, only when you switch to LIVE.", 12.sp, C.Muted)
+        T("You start in PAPER mode with 30 pretend USDT: no API key needed. Copying real trades is risky and past results do not repeat reliably. " +
+            "Go live only after you have watched it on paper.", 12.sp, C.Muted)
         Gap(8.dp)
-        Btn("Start AI Desk", C.Green, enabled = steps[0].third || Build.VERSION.SDK_INT < 33) { vm.finishSetup() }
-        Gap(4.dp)
-        if (!steps[1].third || !steps[2].third) T("Without unrestricted battery and exact alarms, scans can be late or skipped.", 11.sp, C.Amber)
+        Btn("Start", C.Green, enabled = notifOk(ctx)) { vm.finishSetup() }
     }
 }
 
 internal fun pctTxt(v: Double): String = if (v == Math.floor(v)) v.toInt().toString() else String.format(Locale.US, "%.2f", v).trimEnd('0').trimEnd('.')
+

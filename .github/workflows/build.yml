@@ -2,7 +2,7 @@ name: Build APK
 
 on:
   push:
-    branches: [main, upgrade/quant-platform]
+    branches: [copy-app]
   pull_request:
   workflow_dispatch:
 
@@ -24,8 +24,8 @@ jobs:
           gradle-version: "8.11.1"
       - name: Kotlin unit and parity tests
         run: gradle :app:testDebugUnitTest --stacktrace
-      # With the 4 signing secrets set: release APK signed with the app's key (installs over the existing app).
-      # Without them: a test APK (separate app, pk.aidesk.app.test).
+      # With the 4 signing secrets set: release APK signed with the app's key (installs beside AI Desk: own id pk.aidesk.copy).
+      # Without them: a test APK (separate app, pk.aidesk.copy.test).
       - name: Package APK
         env:
           KEYSTORE_BASE64: ${{ secrets.AIDESK_KEYSTORE_BASE64 }}
@@ -40,16 +40,16 @@ jobs:
             trap 'rm -f "$AIDESK_KEYSTORE_PATH"' EXIT
             printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$AIDESK_KEYSTORE_PATH"
             gradle :app:assembleRelease --stacktrace
-            cp app/build/outputs/apk/release/app-release.apk AI-Desk-Quant-Pro-V57.apk
+            cp app/build/outputs/apk/release/app-release.apk AI-Desk-Copy-V1.apk
           else
             unset AIDESK_STORE_PASSWORD AIDESK_KEY_ALIAS AIDESK_KEY_PASSWORD
             gradle :app:assembleDebug --stacktrace
-            cp app/build/outputs/apk/debug/app-debug.apk AI-Desk-Quant-Pro-V57-test.apk
+            cp app/build/outputs/apk/debug/app-debug.apk AI-Desk-Copy-V1-test.apk
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: AI-Desk-Quant-Pro-V57
-          path: AI-Desk-Quant-Pro-V57*.apk
+          name: AI-Desk-Copy-V1
+          path: AI-Desk-Copy-V1*.apk
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()

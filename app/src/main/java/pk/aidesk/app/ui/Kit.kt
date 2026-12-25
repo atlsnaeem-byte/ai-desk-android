@@ -131,3 +131,9 @@ fun px(v: Double?): String = v?.let { pk.aidesk.app.core.Engine.fmt(it) } ?: "-"
 fun pct0(p: Double) = "${(p * 100).toInt()}%"
 fun f2(v: Double) = String.format(Locale.US, "%.2f", v)
 fun sgn2(v: Double) = String.format(Locale.US, "%+.2f", v)
+
+private val HM = java.time.format.DateTimeFormatter.ofPattern("HH:mm").withZone(pk.aidesk.app.core.Engine.PKT)
+private val DHM = java.time.format.DateTimeFormatter.ofPattern("EEE HH:mm").withZone(pk.aidesk.app.core.Engine.PKT)
+fun hhmm(ms: Long): String = HM.format(java.time.Instant.ofEpochMilli(ms))
+fun dayHhmm(ms: Long): String = DHM.format(java.time.Instant.ofEpochMilli(ms))
+fun pnlColor(v: Double?) = if ((v ?: 0.0) >= 0) C.Green else C.Red

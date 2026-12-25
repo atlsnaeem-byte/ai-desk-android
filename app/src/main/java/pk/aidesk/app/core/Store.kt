@@ -118,7 +118,7 @@ data class Scan(val time: Long, val signals: List<Signal>, val error: String? = 
 data class LogLine(val t: Long, val level: String, val msg: String)
 
 // ------------------------------------------------------------------ store
-class Store(ctx: Context) {
+class Store(ctx: Context) : CopyStore {
     private val app = ctx.applicationContext
     private val prefs = app.getSharedPreferences("aidesk", Context.MODE_PRIVATE)
     private val dir = app.filesDir
@@ -254,29 +254,10 @@ class Store(ctx: Context) {
     }.toString())
 
     // ---- generic JSON files (bots)
-    @Synchronized fun readObj(name: String): JSONObject? = read(name)?.let { runCatching { JSONObject(it) }.getOrNull() }
-    @Synchronized fun writeObj(name: String, o: JSONObject) = write(name, o.toString())
-    @Synchronized fun readArr(name: String): JSONArray? = read(name)?.let { runCatching { JSONArray(it) }.getOrNull() }
-    @Synchronized fun writeArr(name: String, a: JSONArray) = write(name, a.toString())
-
-    /** Symbols the Short Hunter / Copy bots hold in this mode -> owner label. The AI engine leaves them alone. */
-    fun botSymbols(mode: String): Map<String, String> {
-        val out = linkedMapOf<String, String>()
-        readObj("shorts_state_$mode.json")?.let { st ->
-            st.optJSONObject("open")?.keys()?.forEach { out[it] = "short hunter" }
-            if (st.optDouble("hedgeQty", 0.0) > 0) out["BTCUSDT"] = "btc hedge"
-        }
-        readObj("pumps_state_$mode.json")?.optJSONObject("open")?.keys()?.forEach { out[it] = "pump hunter" }
-        readArr("manual_$mode.json")?.let { a ->
-            for (i in 0 until a.length()) a.optJSONObject(i)?.let { o ->
-                if (o.optString("status") in setOf("pending", "open")) out[o.getString("symbol")] = "manual"
-            }
-        }
-        readObj("copy_state_$mode.json")?.optJSONObject("copies")?.let { c ->
-            c.keys().forEach { k -> c.optJSONObject(k)?.optString("symbol")?.takeIf { it.isNotEmpty() }?.let { out[it] = "copy" } }
-        }
-        return out
-    }
+    @Synchronized override fun readObj(name: String): JSONObject? = read(name)?.let { runCatching { JSONObject(it) }.getOrNull() }
+    @Synchronized override fun writeObj(name: String, o: JSONObject) = write(name, o.toString())
+    @Synchronized override fun readArr(name: String): JSONArray? = read(name)?.let { runCatching { JSONArray(it) }.getOrNull() }
+    @Synchronized override fun writeArr(name: String, a: JSONArray) = write(name, a.toString())
 
     // ---- signal results (every signal, taken or not)
     @Synchronized fun signalLog(): List<SigRec> = readArr("signal_log.json")?.let { a ->
@@ -298,7 +279,7 @@ class Store(ctx: Context) {
         get() = prefs.getString("lastError", null)
         set(v) = prefs.edit().putString("lastError", v).apply()
 
-    @Synchronized fun log(level: String, msg: String) {
+    @Synchronized override fun log(level: String, msg: String) {
         val a = read("log.json")?.let { runCatching { JSONArray(it) }.getOrNull() } ?: JSONArray()
         a.put(JSONObject().put("t", System.currentTimeMillis()).put("level", level).put("msg", msg))
         val start = maxOf(0, a.length() - 300)
