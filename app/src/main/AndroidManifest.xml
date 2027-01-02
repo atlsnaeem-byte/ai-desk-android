@@ -16,7 +16,7 @@
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
-        android:label="AI Desk Copy"
+        android:label="AI Desk Scalp"
         android:supportsRtl="true"
         android:theme="@style/Theme.AIDesk">
 
@@ -37,7 +37,7 @@
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Follows the user's chosen copy-trading leaders every few seconds, manages the user's open copies, and refreshes signal alerts every 15 minutes in the background." />
+                android:value="Checks the market every minute for the user's scalp signals, trades them when the user switched auto trading on, and manages the open trades in the background." />
         </service>
 
         <receiver android:name=".service.AlarmReceiver" android:exported="false" />

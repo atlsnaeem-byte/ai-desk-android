@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "AIDeskCopy"
+rootProject.name = "AIDeskScalp"
 include(":app")

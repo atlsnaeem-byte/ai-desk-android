@@ -40,9 +40,9 @@ import pk.aidesk.app.ui.AppTheme
 import pk.aidesk.app.ui.AppVM
 import pk.aidesk.app.ui.C
 import pk.aidesk.app.ui.ChartScreen
-import pk.aidesk.app.ui.CopyScreen
 import pk.aidesk.app.ui.LogsPage
 import pk.aidesk.app.ui.Pill
+import pk.aidesk.app.ui.ResultsScreen
 import pk.aidesk.app.ui.SettingsScreen
 import pk.aidesk.app.ui.SetupScreen
 import pk.aidesk.app.ui.SignalsScreen
@@ -59,16 +59,15 @@ class MainActivity : FragmentActivity() {
 
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); handle(intent) }
 
-    /** Notification taps: "copy" tab, or a coin's chart. */
+    /** Notification taps: the signal's chart, or a tab. */
     private fun handle(i: Intent?) {
         val tab = i?.getStringExtra("tab") ?: return
-        val sym = i.getStringExtra("symbol")
-        vm.page.value = null
-        if (tab == "chart" && sym != null) { vm.tab.value = "signals"; vm.showChart(sym) } else vm.tab.value = if (tab in TABS) tab else "copy"
+        vm.page.value = null; vm.tab.value = if (tab in TABS) tab else "signals"
+        i.getStringExtra("sig")?.let { vm.openChart(it) }
     }
 
     override fun onResume() { super.onResume(); vm.resume() }
-    override fun onPause() { vm.stopAnalysis(); super.onPause() }
+    override fun onPause() { vm.stopChart(); super.onPause() }
 
     /** Fingerprint / screen-lock check before LIVE actions. Skipped if the phone has no screen lock. */
     fun confirmUser(title: String, ok: () -> Unit) {
@@ -77,11 +76,11 @@ class MainActivity : FragmentActivity() {
         val prompt = BiometricPrompt(this, ContextCompat.getMainExecutor(this), object : BiometricPrompt.AuthenticationCallback() {
             override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) = ok()
         })
-        prompt.authenticate(BiometricPrompt.PromptInfo.Builder().setTitle(title).setSubtitle("AI Desk Copy").setAllowedAuthenticators(auth).build())
+        prompt.authenticate(BiometricPrompt.PromptInfo.Builder().setTitle(title).setSubtitle("AI Desk Scalp").setAllowedAuthenticators(auth).build())
     }
 }
 
-private val TABS = setOf("copy", "signals", "chart", "settings")
+private val TABS = setOf("signals", "results", "settings")
 
 @Composable
 fun App(vm: AppVM, act: MainActivity) {
@@ -103,27 +102,24 @@ fun App(vm: AppVM, act: MainActivity) {
 private fun MainNav(vm: AppVM, act: MainActivity) {
     val tab by vm.tab.collectAsState()
     val page by vm.page.collectAsState()
-    val sym by vm.chartSym.collectAsState()
-    BackHandler(enabled = page != null || (tab == "chart" && sym != null) || tab != "copy") {
-        when {
-            tab == "chart" && sym != null -> vm.closeChart()
-            page != null -> vm.page.value = null
-            else -> vm.tab.value = "copy"
-        }
+    val chart by vm.chart.collectAsState()
+    BackHandler(enabled = chart != null || page != null || tab != "signals") {
+        when { chart != null -> vm.closeChart(); page != null -> vm.page.value = null; else -> vm.tab.value = "signals" }
     }
     Column(Modifier.fillMaxSize()) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            when (tab) {
-                "signals" -> SignalsScreen(vm)
-                "chart" -> ChartScreen(vm)
+            val s = chart
+            if (s != null) ChartScreen(vm, act, s)
+            else when (tab) {
+                "results" -> ResultsScreen(vm)
                 "settings" -> when (page) { "apikey" -> ApiKeyPage(vm); "logs" -> LogsPage(vm); else -> SettingsScreen(vm, act) }
-                else -> CopyScreen(vm, act)
+                else -> SignalsScreen(vm, act)
             }
         }
         Row(Modifier.fillMaxWidth().background(C.Panel).padding(vertical = 6.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-            for ((k, ic, label) in listOf(Triple("copy", "⇄", "Copy"), Triple("signals", "◎", "Signals"), Triple("chart", "↗", "Chart"), Triple("settings", "≡", "Settings"))) {
+            for ((k, ic, label) in listOf(Triple("signals", "◎", "Signals"), Triple("results", "✓", "Results"), Triple("settings", "≡", "Settings"))) {
                 val on = k == tab
-                Column(Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).clickable { vm.tab.value = k; vm.page.value = null }.padding(vertical = 4.dp),
+                Column(Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).clickable { vm.closeChart(); vm.tab.value = k; vm.page.value = null }.padding(vertical = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally) {
                     Box(Modifier.clip(RoundedCornerShape(50)).background(if (on) Color(0xFF1D3A5C) else C.Panel).padding(horizontal = 16.dp, vertical = 3.dp)) {
                         T(ic, 17.sp, if (on) C.Txt else C.Muted)
@@ -137,10 +133,10 @@ private fun MainNav(vm: AppVM, act: MainActivity) {
 
 @Composable
 fun TopBar(vm: AppVM, title: String, onBack: (() -> Unit)? = null) {
-    val cfg by vm.config.collectAsState()
+    val mode by vm.mode.collectAsState()
     Row(Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
         if (onBack != null) T("←", 22.sp, C.Txt, FontWeight.Bold, modifier = Modifier.clickable { onBack() }.padding(end = 12.dp))
         T(title, 19.sp, C.Txt, FontWeight.Bold, modifier = Modifier.weight(1f))
-        Pill(cfg.mode.uppercase(), C.mode(cfg.mode), filled = true)
+        Pill(mode.uppercase(), C.mode(mode), filled = true)
     }
 }

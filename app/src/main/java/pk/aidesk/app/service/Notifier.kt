@@ -13,8 +13,7 @@ import pk.aidesk.app.MainActivity
 import pk.aidesk.app.R
 import pk.aidesk.app.core.Engine
 import pk.aidesk.app.core.Event
-import java.time.Instant
-import java.time.ZonedDateTime
+import pk.aidesk.app.core.ScalpBot
 
 object Notifier {
     const val STATUS_ID = 1
@@ -25,82 +24,62 @@ object Notifier {
 
     fun channels(ctx: Context) {
         val nm = ctx.getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel(CH_STATUS, "Copy status", NotificationManager.IMPORTANCE_LOW).apply {
-            description = "Always-on notification that keeps copying running"
+        nm.createNotificationChannel(NotificationChannel(CH_STATUS, "Scanner status", NotificationManager.IMPORTANCE_LOW).apply {
+            description = "Always-on notification that keeps the scanner running"
             setShowBadge(false)
         })
-        nm.createNotificationChannel(NotificationChannel(CH_LOUD, "Copy trades and alerts", NotificationManager.IMPORTANCE_HIGH).apply {
-            description = "Copies opened and closed, errors"
+        nm.createNotificationChannel(NotificationChannel(CH_LOUD, "Trades and errors", NotificationManager.IMPORTANCE_HIGH).apply {
+            description = "Trades opened and closed, errors"
             enableVibration(true)
             enableLights(true); lightColor = Color.GREEN
         })
-        nm.createNotificationChannel(NotificationChannel(CH_QUIET, "Signals and trades (silent)", NotificationManager.IMPORTANCE_DEFAULT).apply {
-            description = "AI signals, skipped copies"
+        nm.createNotificationChannel(NotificationChannel(CH_QUIET, "Signals not traded (silent)", NotificationManager.IMPORTANCE_DEFAULT).apply {
+            description = "Signals that were not traded"
             setSound(null, null)
             enableVibration(false)
         })
     }
 
-    private fun openApp(ctx: Context, req: Int, tab: String, symbol: String? = null): PendingIntent {
+    private fun openApp(ctx: Context, req: Int, tab: String, sig: String? = null): PendingIntent {
         val i = Intent(ctx, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            putExtra("tab", tab); symbol?.let { putExtra("symbol", it) }
+            putExtra("tab", tab); sig?.let { putExtra("sig", it) }
         }
         return PendingIntent.getActivity(ctx, req, i, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     }
 
     fun status(ctx: Context, engine: Engine): Notification {
-        val mode = engine.store.config().mode
-        val bot = pk.aidesk.app.core.CopyBot(engine.store)
-        val c = bot.cfg(); val open = bot.state(mode).copies.size
-        val who = c.leaders.filter { it.enabled }.joinToString { it.name }
+        val mode = engine.store.mode; val bot = ScalpBot(engine.store)
+        val sigs = bot.signals(); val open = sigs.count { it.tradeOpen }
         return NotificationCompat.Builder(ctx, CH_STATUS)
             .setSmallIcon(R.drawable.ic_stat)
-            .setContentTitle((if (c.enabled) "Copying" else "Copying is off") + "  -  " + mode.uppercase())
-            .setContentText((if (c.enabled) who.ifEmpty { "no trader selected" } + "  -  " else "") + "$open open")
+            .setContentTitle((if (bot.cfg().auto) "Auto trading on" else "Signals only") + "  -  " + mode.uppercase())
+            .setContentText("$open open trade${if (open == 1) "" else "s"}  -  ${sigs.size} signals recorded")
             .setOngoing(true).setOnlyAlertOnce(true)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-            .setContentIntent(openApp(ctx, 1, "copy")).build()
+            .setContentIntent(openApp(ctx, 1, "signals")).build()
     }
-
     fun updateStatus(ctx: Context, engine: Engine) {
         runCatching { NotificationManagerCompat.from(ctx).notify(STATUS_ID, status(ctx, engine)) }
     }
 
-    private fun quietNow(engine: Engine): Boolean {
-        val c = engine.store.config()
-        if (c.quietStart < 0 || c.quietEnd < 0 || c.quietStart == c.quietEnd) return false
-        val h = ZonedDateTime.ofInstant(Instant.now(), Engine.PKT).hour
-        return if (c.quietStart < c.quietEnd) h in c.quietStart until c.quietEnd else h >= c.quietStart || h < c.quietEnd
-    }
-
-    /** Notification switches (Settings > Notifications). Errors always notify. */
-    val CATS = linkedMapOf("copy" to "Copy trades", "signals" to "AI signals", "course" to "Course setups", "strats" to "Strategy signals")
+    /** Settings > Notifications. Errors always notify. */
+    val CATS = linkedMapOf("trades" to "Trades opened and closed", "signals" to "Signals that were not traded")
     fun enabled(ctx: Context, cat: String): Boolean = ctx.getSharedPreferences("aidesk_notif", Context.MODE_PRIVATE).getBoolean(cat, true)
     fun setEnabled(ctx: Context, cat: String, on: Boolean) = ctx.getSharedPreferences("aidesk_notif", Context.MODE_PRIVATE).edit().putBoolean(cat, on).apply()
 
-    fun event(ctx: Context, engine: Engine, e: Event, cat: String = "other") {
-        if (cat != "other" && e.kind != "error" && !enabled(ctx, cat)) return
-        val loud = e.loud && !quietNow(engine)
+    fun event(ctx: Context, e: Event) {
+        if (e.kind != "error" && !enabled(ctx, if (e.kind == "signal") "signals" else "trades")) return
         val id = nextId++
-        val sym = e.symbol
-        val b = NotificationCompat.Builder(ctx, if (loud) CH_LOUD else CH_QUIET)
-            .setSmallIcon(R.drawable.ic_stat)
-            .setContentTitle(e.title)
-            .setContentText(e.text)
+        notify(ctx, id, NotificationCompat.Builder(ctx, if (e.loud) CH_LOUD else CH_QUIET)
+            .setSmallIcon(R.drawable.ic_stat).setContentTitle(e.title).setContentText(e.text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(e.text))
-            .setAutoCancel(true)
-            .setGroup("aidesk_events")
-            .setPriority(if (loud) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
-            .setColor(when (e.kind) { "open", "botopen" -> 0xFF16C784.toInt(); "error" -> 0xFFEA3943.toInt(); else -> 0xFFF0B90B.toInt() })
-        when (e.kind) {
-            "signal", "tasignal", "strat" -> b.setContentIntent(openApp(ctx, id, "chart", sym))
-            else -> b.setContentIntent(openApp(ctx, id, "copy"))
-        }
-        notify(ctx, id, b.build())
+            .setAutoCancel(true).setGroup("aidesk_events")
+            .setPriority(if (e.loud) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
+            .setColor(when (e.kind) { "open", "tp" -> 0xFF16C784.toInt(); "error" -> 0xFFEA3943.toInt(); else -> 0xFFF0B90B.toInt() })
+            .setContentIntent(openApp(ctx, id, "chart", e.id)).build())
     }
-
-    fun problem(ctx: Context, msg: String) = info(ctx, "AI Desk Copy needs attention", msg, loud = true)
+    fun problem(ctx: Context, msg: String) = info(ctx, "AI Desk Scalp needs attention", msg, loud = true)
 
     fun info(ctx: Context, title: String, text: String, loud: Boolean = false) {
         val id = nextId++
@@ -109,7 +88,7 @@ object Notifier {
             .setContentTitle(title).setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setAutoCancel(true)
-            .setContentIntent(openApp(ctx, id, "copy"))
+            .setContentIntent(openApp(ctx, id, "signals"))
             .build()
         notify(ctx, id, n)
     }

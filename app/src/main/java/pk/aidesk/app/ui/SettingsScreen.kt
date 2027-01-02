@@ -31,8 +31,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -41,7 +39,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,9 +57,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import pk.aidesk.app.MainActivity
 import pk.aidesk.app.TopBar
-import pk.aidesk.app.core.Config
 import pk.aidesk.app.service.TraderService
-import java.util.Locale
 
 // ------------------------------------------------------------------ rows
 @Composable
@@ -107,24 +102,11 @@ internal fun Stepper(label: String, value: String, sub: String? = null, color: C
     }
 }
 
-@Composable
-internal fun SliderRow(label: String, value: Float, range: ClosedFloatingPointRange<Float>, steps: Int, text: (Float) -> String,
-                      color: Color = C.Amber, sub: String? = null, onDone: (Float) -> Unit) = RowBox {
-    var v by remember(value) { mutableFloatStateOf(value) }
-    Column {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            T(label, 14.sp, modifier = Modifier.weight(1f)); T(text(v), 14.sp, color, FontWeight.Bold)
-        }
-        Slider(v, { v = it }, valueRange = range, steps = steps, onValueChangeFinished = { onDone(v) },
-            colors = SliderDefaults.colors(thumbColor = C.Txt, activeTrackColor = color, inactiveTrackColor = C.Panel2))
-        sub?.let { T(it, 11.sp, C.Muted) }
-    }
-}
-
 // ------------------------------------------------------------------ settings
 @Composable
 fun SettingsScreen(vm: AppVM, act: MainActivity) {
-    val cfg by vm.config.collectAsState()
+    val mode by vm.mode.collectAsState()
+    val c by vm.cfg.collectAsState()
     val running by TraderService.running.collectAsState()
     var liveAsk by remember { mutableStateOf(false) }
     var tick by remember { mutableIntStateOf(0) }
@@ -136,10 +118,10 @@ fun SettingsScreen(vm: AppVM, act: MainActivity) {
             SectionTitle("Mode")
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 for (m in listOf("paper", "live")) {
-                    val on = cfg.mode == m
+                    val on = mode == m
                     Box(Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(8.dp)).background(if (on) C.mode(m) else C.Panel)
                         .clickable {
-                            if (m == cfg.mode) return@clickable
+                            if (m == mode) return@clickable
                             val block = vm.modeBlock(m)
                             if (block != null) vm.toast.value = block
                             else if (m == "live") liveAsk = true
@@ -149,8 +131,22 @@ fun SettingsScreen(vm: AppVM, act: MainActivity) {
                     }
                 }
             }
-            T("Live uses the USDT in your Binance Futures wallet. Changing mode switches copying off; turn it on again on the Copy tab.", 11.sp, C.Muted,
+            T("Live uses the USDT in your Binance Futures wallet. Changing mode switches Auto trading off; turn it on again on the Signals tab.", 11.sp, C.Muted,
                 modifier = Modifier.padding(top = 4.dp))
+
+            SectionTitle("Trade size and safety")
+            Stepper("Risk per trade", "${f2(c.riskUsdt)} USDT", "About what one stop costs, before fees", C.Red,
+                onMinus = { vm.saveCfg(c.copy(riskUsdt = (c.riskUsdt - 0.5).coerceAtLeast(0.3))) }, onPlus = { vm.saveCfg(c.copy(riskUsdt = c.riskUsdt + 0.5)) },
+                onSet = { vm.saveCfg(c.copy(riskUsdt = it.coerceIn(0.1, 10_000.0))) })
+            Stepper("Max position size", "${c.maxUsdt.toInt()} USDT", "Value of one trade, whatever the risk says",
+                onMinus = { vm.saveCfg(c.copy(maxUsdt = (c.maxUsdt - 10).coerceAtLeast(6.0))) }, onPlus = { vm.saveCfg(c.copy(maxUsdt = c.maxUsdt + 10)) },
+                onSet = { vm.saveCfg(c.copy(maxUsdt = it.coerceIn(6.0, 100_000.0))) })
+            Stepper("Max leverage", "${c.maxLev}x", "Lowered by itself when the stop is far away",
+                onMinus = { vm.saveCfg(c.copy(maxLev = (c.maxLev - 1).coerceAtLeast(1))) }, onPlus = { vm.saveCfg(c.copy(maxLev = (c.maxLev + 1).coerceAtMost(10))) })
+            Stepper("Max open trades", "${c.maxOpen}", onMinus = { vm.saveCfg(c.copy(maxOpen = (c.maxOpen - 1).coerceAtLeast(1))) }, onPlus = { vm.saveCfg(c.copy(maxOpen = (c.maxOpen + 1).coerceAtMost(20))) })
+            Stepper("Daily loss limit", "${f2(c.dailyLoss)} USDT", "No new trades for the rest of the UTC day", C.Red,
+                onMinus = { vm.saveCfg(c.copy(dailyLoss = (c.dailyLoss - 1).coerceAtLeast(1.0))) }, onPlus = { vm.saveCfg(c.copy(dailyLoss = c.dailyLoss + 1)) },
+                onSet = { vm.saveCfg(c.copy(dailyLoss = it.coerceIn(0.5, 100_000.0))) })
 
             SectionTitle("Binance")
             val hint = tick.let { vm.engine.store.keyHint("live") }
@@ -169,8 +165,8 @@ fun SettingsScreen(vm: AppVM, act: MainActivity) {
             LinkRow("Exact alarms", if (tick.let { alarmsOk(ctx) }) "OK" else "fix", if (alarmsOk(ctx)) C.Green else C.Amber) { openAlarms(ctx) }
             LinkRow("Activity log", "") { vm.loadLogs(); vm.page.value = "logs" }
             LinkRow("Reset paper account", "") { vm.resetPaper() }
-            T("Copying only works while the phone is on, online and this service is running. In live mode the emergency stop is kept on Binance, " +
-                "so it still works when the phone is off, but a trader's normal exit is then missed.", 11.sp, C.Muted, modifier = Modifier.padding(top = 4.dp))
+            T("Signals only arrive while the phone is on and online. In live mode the stop and all three targets are kept on Binance. Moving the stop to the " +
+                "entry after TP1 and the 60-minute close need the phone.", 11.sp, C.Muted, modifier = Modifier.padding(top = 4.dp))
             Gap(24.dp)
         }
     }
@@ -181,7 +177,7 @@ fun SettingsScreen(vm: AppVM, act: MainActivity) {
             title = { Text("Switch to LIVE (real money)?") },
             text = {
                 Column {
-                    Text("Copies will use the real USDT in your Binance Futures wallet and you can lose it. Type LIVE to confirm.")
+                    Text("Trades will use the real USDT in your Binance Futures wallet and you can lose it. This strategy lost money in its final backtest. Type LIVE to confirm.")
                     Gap(8.dp)
                     OutlinedTextField(typed, { typed = it }, singleLine = true, colors = fieldColors())
                 }
@@ -220,14 +216,13 @@ fun openAlarms(ctx: Context) {
 // ------------------------------------------------------------------ sub pages
 @Composable
 fun ApiKeyPage(vm: AppVM) {
-    val mode = "live"
-    var key by remember(mode) { mutableStateOf("") }
-    var secret by remember(mode) { mutableStateOf("") }
+    var key by remember { mutableStateOf("") }
+    var secret by remember { mutableStateOf("") }
     val busy by vm.busy.collectAsState()
     val toast by vm.toast.collectAsState()
     var result by remember { mutableStateOf<String?>(null) }
     if (toast != null && !busy) result = toast
-    val hint = remember(mode, busy) { vm.engine.store.keyHint(mode) }
+    val hint = remember(busy, result) { vm.engine.store.keyHint("live") }
     Column(Modifier.fillMaxSize()) {
         TopBar(vm, "API key") { vm.page.value = null }
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp)) {
@@ -243,13 +238,13 @@ fun ApiKeyPage(vm: AppVM) {
             Gap(10.dp)
             Btn(if (busy) "Checking..." else "Save and test", C.Green, enabled = !busy && key.isNotBlank() && secret.isNotBlank()) {
                 result = null; vm.toast.value = null
-                vm.saveKeys(mode, key, secret); key = ""; secret = ""
+                vm.saveKeys(key, secret); key = ""; secret = ""
             }
             Gap(8.dp)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Btn("Test saved key", C.Blue, Modifier.weight(1f), enabled = hint != null && !busy, outline = true) { result = null; vm.toast.value = null; vm.testKeys(mode) }
+                Btn("Test saved key", C.Blue, Modifier.weight(1f), enabled = hint != null && !busy, outline = true) { result = null; vm.toast.value = null; vm.testKeys() }
                 Btn("Remove", C.Red, Modifier.weight(1f), enabled = hint != null && !busy, outline = true) {
-                    vm.engine.store.clearKeys(mode); result = "Key removed"; vm.toast.value = null
+                    vm.engine.store.clearKeys("live"); result = "Key removed"; vm.toast.value = null
                 }
             }
             result?.let { Gap(10.dp); Card { T(it, 13.sp, if (it.contains("fail", true) || it.contains("WARNING")) C.Amber else C.Txt) } }
@@ -286,13 +281,13 @@ fun SetupScreen(vm: AppVM) {
     val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { tick++ }
     val steps = tick.let {
         listOf(
-            Triple("Notifications allowed", "to tell you when a copy opens or closes", notifOk(ctx)),
-            Triple("Battery: unrestricted", "so Android does not stop copying", batteryOk(ctx)),
-            Triple("Exact alarms", "wakes the signal scanner on time", alarmsOk(ctx)),
+            Triple("Notifications allowed", "to tell you when a trade opens or closes", notifOk(ctx)),
+            Triple("Battery: unrestricted", "so Android does not stop the scanner", batteryOk(ctx)),
+            Triple("Exact alarms", "restarts the scanner if Android stops it", alarmsOk(ctx)),
         )
     }
     Column(Modifier.fillMaxSize().padding(16.dp)) {
-        T("Set up AI Desk Copy", 22.sp, C.Txt, FontWeight.Bold)
+        T("Set up AI Desk Scalp", 22.sp, C.Txt, FontWeight.Bold)
         Gap(16.dp)
         steps.forEachIndexed { i, (title, sub, ok) ->
             Row(Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(RoundedCornerShape(10.dp)).background(C.Panel)
@@ -313,12 +308,9 @@ fun SetupScreen(vm: AppVM) {
             }
         }
         Box(Modifier.weight(1f))
-        T("You start in PAPER mode with 30 pretend USDT: no API key needed. Copying real trades is risky and past results do not repeat reliably. " +
-            "Go live only after you have watched it on paper.", 12.sp, C.Muted)
+        T("You start in PAPER mode with 100 pretend USDT and Auto trading on: no API key needed. This strategy lost a little in its final backtest, " +
+            "so watch a few hundred results on paper before using real money.", 12.sp, C.Muted)
         Gap(8.dp)
         Btn("Start", C.Green, enabled = notifOk(ctx)) { vm.finishSetup() }
     }
 }
-
-internal fun pctTxt(v: Double): String = if (v == Math.floor(v)) v.toInt().toString() else String.format(Locale.US, "%.2f", v).trimEnd('0').trimEnd('.')
-

@@ -163,6 +163,12 @@ open class Binance(private val key: String? = null, private val secret: String? 
         return (0 until a.length()).associate { a.getJSONObject(it).let { o -> o.getString("symbol") to o.getString("markPrice").toDouble() } }
     }
 
+    /** Last traded price of every coin in one small call. */
+    open fun prices(): Map<String, Double> {
+        val a = get("/fapi/v1/ticker/price") as JSONArray
+        return (0 until a.length()).associate { a.getJSONObject(it).let { o -> o.getString("symbol") to o.getString("price").toDouble() } }
+    }
+
     open fun markPrice(symbol: String): Double =
         (get("/fapi/v1/premiumIndex", mapOf("symbol" to symbol)) as JSONObject).getString("markPrice").toDouble()
 
@@ -173,10 +179,10 @@ open class Binance(private val key: String? = null, private val secret: String? 
         return (0 until a.length()).associate { a.getJSONObject(it).let { o -> o.getString("symbol") to o } }.also { info = it }
     }
 
-    fun klines(symbol: String, interval: String, start: Long? = null, limit: Int = 500): JSONArray =
+    open fun klines(symbol: String, interval: String, start: Long? = null, limit: Int = 500): JSONArray =
         get("/fapi/v1/klines", mapOf("symbol" to symbol, "interval" to interval, "startTime" to start, "limit" to limit)) as JSONArray
 
-    fun ticker24h(): JSONArray = get("/fapi/v1/ticker/24hr") as JSONArray
+    open fun ticker24h(): JSONArray = get("/fapi/v1/ticker/24hr") as JSONArray
 
     fun premiumAll(): JSONArray = get("/fapi/v1/premiumIndex") as JSONArray
 
@@ -299,7 +305,7 @@ open class Binance(private val key: String? = null, private val secret: String? 
     }
 
     /** Reduce-only STOP_MARKET / TAKE_PROFIT_MARKET for part of the position (one target of a ladder). */
-    fun reduceTrigger(symbol: String, side: String, kind: String, trigger: String, qty: String): Any {
+    open fun reduceTrigger(symbol: String, side: String, kind: String, trigger: String, qty: String): Any {
         val b = mapOf("symbol" to symbol, "side" to side, "type" to kind, "quantity" to qty, "reduceOnly" to "true", "workingType" to "MARK_PRICE")
         return try {
             signed("POST", "/fapi/v1/algoOrder", b + mapOf("algoType" to "CONDITIONAL", "triggerPrice" to trigger))
@@ -364,7 +370,7 @@ open class Binance(private val key: String? = null, private val secret: String? 
     }
 
     /** All open orders for a symbol: normal + algo (conditional) orders. */
-    fun openOrdersAll(symbol: String): List<JSONObject> {
+    open fun openOrdersAll(symbol: String): List<JSONObject> {
         val out = ArrayList<JSONObject>()
         out += arr(runCatching { signed("GET", "/fapi/v1/openOrders", mapOf("symbol" to symbol)) }.getOrNull())
         out += arr(runCatching { signed("GET", "/fapi/v1/openAlgoOrders", mapOf("symbol" to symbol)) }.getOrNull())
