@@ -101,10 +101,11 @@ class TraderService : Service() {
     }
 
     private var client: Triple<String, Long, Binance>? = null
+    /** Uses the key whenever there is one: a live trade may still need closing or its final P&L after a switch to paper. Paper never sends orders. */
     private fun clientFor(mode: String): Binance {
         val id = mode + (engine.store.keyHint("live") ?: "")
         client?.let { (k, at, b) -> if (k == id && System.currentTimeMillis() - at < 3_600_000L) return b }
-        return runCatching { engine.client(mode) }.getOrElse { Binance() }.also { client = Triple(id, System.currentTimeMillis(), it) }
+        return runCatching { engine.client("live") }.getOrElse { Binance() }.also { client = Triple(id, System.currentTimeMillis(), it) }
     }
 
     /** Wake-up every 15 minutes in case Android stopped the service. */
