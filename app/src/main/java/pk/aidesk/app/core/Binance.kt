@@ -187,7 +187,7 @@ open class Binance(private val key: String? = null, private val secret: String? 
     fun premiumAll(): JSONArray = get("/fapi/v1/premiumIndex") as JSONArray
 
     /** Sum of funding rates paid between t0 and t1 (a short RECEIVES +rate x notional). */
-    fun fundingSum(symbol: String, t0: Long, t1: Long): Double = runCatching {
+    open fun fundingSum(symbol: String, t0: Long, t1: Long): Double = runCatching {
         val a = get("/fapi/v1/fundingRate", mapOf("symbol" to symbol, "startTime" to t0, "endTime" to t1, "limit" to 1000)) as JSONArray
         (0 until a.length()).sumOf { a.getJSONObject(it).getString("fundingRate").toDouble() }
     }.getOrDefault(0.0)

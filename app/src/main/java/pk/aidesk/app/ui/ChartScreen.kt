@@ -88,8 +88,9 @@ fun ChartScreen(vm: AppVM, act: MainActivity, s: Sig) {
         Gap(8.dp)
         Card {
             KV(if (s.liveEntry != null || s.entry != null) "Entry" else "Signal price", px(s.base))
-            for (i in 0..2) KV("TP${i + 1}, close ${listOf(40, 30, 30)[i]}%" + (if (s.hit > i) "  ✓ hit" else ""), px(s.tp(i)), C.Green)
+            for (i in 0 until s.plan.n) KV("TP${i + 1}, close ${Math.round(s.plan.share(i) * 100)}%" + (if (s.hit > i) "  ✓ hit" else ""), px(s.tp(i)), C.Green)
             KV("Stop", "${px(s.sl)}  (${String.format(Locale.US, "%.1f", s.stopBp / 100)}%)", C.Red)
+            KV("Setup", s.plan.name)
             KV("Signal time", dayHhmm(s.ts + 60_000))
             KV("Move before the signal", String.format(Locale.US, "%+.1f%% / 15 min, %+.1f%% / 60 min", s.r15, s.r60))
             KV("Volume", String.format(Locale.US, "%.1fx normal", s.vs))
@@ -121,7 +122,7 @@ private fun DrawScope.draw(k: Candles, want: Int, offset: Int, s: Sig, tf: Strin
     val axis = 66.dp.toPx(); val top = 8.dp.toPx(); val bot = 18.dp.toPx(); val w = size.width - axis; val h = size.height - top - bot; val step = w / slots
     fun x(i: Int) = (i - start + 0.5f) * step
     val lines = ArrayList<Triple<Double, String, Color>>()
-    lines += Triple(s.base, "ENTRY", C.Amber); for (i in 0..2) lines += Triple(s.tp(i), "TP${i + 1}", C.Green); lines += Triple(s.sl, "SL", C.Red)
+    lines += Triple(s.base, "ENTRY", C.Amber); for (i in 0 until s.plan.n) lines += Triple(s.tp(i), "TP${i + 1}", C.Green); lines += Triple(s.sl, "SL", C.Red)
     var lo = Double.MAX_VALUE; var hi = -Double.MAX_VALUE
     for (i in start until end) { lo = min(lo, k.low[i]); hi = max(hi, k.high[i]) }
     for ((v, _, _) in lines) { lo = min(lo, v); hi = max(hi, v) }
@@ -135,7 +136,7 @@ private fun DrawScope.draw(k: Candles, want: Int, offset: Int, s: Sig, tf: Strin
         var si = -1                                                          // candle in which the signal came
         for (i in start until end) if (k.openTime[i] <= s.ts + 60_000) si = i
         val sx = if (si < 0) 0f else x(si)
-        drawRect(C.Green.copy(alpha = 0.10f), Offset(sx, min(y(s.base), y(s.tp(2)))), Size(w - sx, kotlin.math.abs(y(s.base) - y(s.tp(2)))))
+        drawRect(C.Green.copy(alpha = 0.10f), Offset(sx, min(y(s.base), y(s.tp(s.plan.n - 1)))), Size(w - sx, kotlin.math.abs(y(s.base) - y(s.tp(s.plan.n - 1)))))
         drawRect(C.Red.copy(alpha = 0.10f), Offset(sx, min(y(s.base), y(s.sl))), Size(w - sx, kotlin.math.abs(y(s.base) - y(s.sl))))
         val bw = max(1.5f, step * 0.62f)
         for (i in start until end) {

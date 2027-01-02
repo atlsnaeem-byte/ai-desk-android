@@ -17,15 +17,23 @@ data class ScalpCfg(
     val maxOpen: Int = 3,
     val dailyLoss: Double = 5.0,
     val paperStart: Double = 100.0,
+    /** close everything at target 1 */ val tp1All: Boolean = false,
+    /** paper only: 1 or 2 */ val stopX: Int = 1,
+    /** paper only: minutes, Spike.HOLD or Plan.LONG */ val holdMin: Int = Spike.HOLD,
 ) {
+    /** What new signals use. A wider stop and a longer hold never reach real money. */
+    fun plan(mode: String) = if (mode == "live") Plan(tp1All) else Plan(tp1All, if (stopX == 2) 2 else 1, if (holdMin == Plan.LONG) Plan.LONG else Spike.HOLD)
+
     fun toJson(): JSONObject = JSONObject().put("auto", auto).put("riskUsdt", riskUsdt).put("maxUsdt", maxUsdt).put("maxLev", maxLev)
         .put("maxOpen", maxOpen).put("dailyLoss", dailyLoss).put("paperStart", paperStart)
+        .put("tp1All", tp1All).put("stopX", stopX).put("holdMin", holdMin)
 
     companion object {
         fun from(o: JSONObject?): ScalpCfg {
             val d = ScalpCfg(); o ?: return d
             return ScalpCfg(o.optBoolean("auto", d.auto), o.optDouble("riskUsdt", d.riskUsdt), o.optDouble("maxUsdt", d.maxUsdt),
-                o.optInt("maxLev", d.maxLev), o.optInt("maxOpen", d.maxOpen), o.optDouble("dailyLoss", d.dailyLoss), o.optDouble("paperStart", d.paperStart))
+                o.optInt("maxLev", d.maxLev), o.optInt("maxOpen", d.maxOpen), o.optDouble("dailyLoss", d.dailyLoss), o.optDouble("paperStart", d.paperStart),
+                o.optBoolean("tp1All"), o.optInt("stopX", 1), o.optInt("holdMin", Spike.HOLD))
         }
     }
 }
@@ -38,14 +46,18 @@ class Sig(
     /** paper | live when traded, else empty and [note] says why not */ var mode: String = "", var note: String = "",
     var usdt: Double = 0.0, var lev: Int = 1, var tradeOpen: Boolean = false, var pnl: Double? = null, var tradeEnd: String = "", var tradeClosed: Long? = null,
     /** live: read the final income again at this time */ var recheck: Long = 0, var liveEntry: Double? = null,
+    /** how this signal is closed; stopBp already includes stopX */ val plan: Plan = Plan(),
 ) {
     val id get() = "$sym@$ts"
     val sideTxt get() = if (side > 0) "LONG" else "SHORT"
     val base get() = liveEntry ?: entry ?: price
     val sl get() = base * (1 - side * stopBp / 1e4)
-    fun tp(k: Int) = base * (1 + side * stopBp / 1e4 * Spike.TPS[k])
+    val baseStop get() = stopBp / plan.stopX
+    fun tp(k: Int) = base * (1 + side * baseStop / 1e4 * Spike.TPS[k])
+    val ends get() = ts + Spike.MIN + plan.hold * Spike.MIN
 
     fun toJson(): JSONObject = JSONObject().apply {
+        put("all", plan.all); put("stopX", plan.stopX); put("hold", plan.hold)
         put("sym", sym); put("ts", ts); put("side", side); put("price", price); put("atr", atr); put("stopBp", stopBp); put("r15", r15); put("r60", r60)
         put("vs", vs); put("flow", flow); entry?.let { put("entry", it) }; put("hit", hit); r?.let { put("r", it) }; put("done", done)
         closed?.let { put("closed", it) }; put("reason", reason); put("mode", mode); put("note", note); put("usdt", usdt); put("lev", lev)
@@ -59,7 +71,8 @@ class Sig(
         fun from(o: JSONObject) = Sig(o.getString("sym"), o.getLong("ts"), o.getInt("side"), o.getDouble("price"), o.getDouble("atr"), o.getDouble("stopBp"),
             o.getDouble("r15"), o.getDouble("r60"), o.getDouble("vs"), o.getDouble("flow"), o.d("entry"), o.optInt("hit"), o.d("r"), o.optBoolean("done"),
             o.l("closed"), o.optString("reason"), o.optString("mode"), o.optString("note"), o.optDouble("usdt", 0.0), o.optInt("lev", 1),
-            o.optBoolean("tradeOpen"), o.d("pnl"), o.optString("tradeEnd"), o.l("tradeClosed"), o.optLong("recheck"), o.d("liveEntry"))
+            o.optBoolean("tradeOpen"), o.d("pnl"), o.optString("tradeEnd"), o.l("tradeClosed"), o.optLong("recheck"), o.d("liveEntry"),
+            Plan(o.optBoolean("all"), o.optInt("stopX", 1).coerceAtLeast(1), o.optInt("hold", Spike.HOLD)))
     }
 }
 
@@ -67,17 +80,17 @@ class Sig(
 class LiveTrade(
     val id: String, val sym: String, val side: Int, var qty: Double, var entry: Double, val stopBp: Double, val opened: Long,
     var pending: Boolean = true, var checks: Int = 0, var hasStop: Boolean = false, var tpsSent: Int = 0, var stage: Int = 0, var beStage: Int = 0,
-    var beyond: Int = 0, var ending: String = "",
+    var beyond: Int = 0, var ending: String = "", val all: Boolean = false,
 ) {
     fun tp(k: Int) = entry * (1 + side * stopBp / 1e4 * Spike.TPS[k])
     fun toJson(): JSONObject = JSONObject().put("id", id).put("sym", sym).put("side", side).put("qty", qty).put("entry", entry).put("stopBp", stopBp)
         .put("opened", opened).put("pending", pending).put("checks", checks).put("hasStop", hasStop).put("tpsSent", tpsSent).put("stage", stage)
-        .put("beStage", beStage).put("beyond", beyond).put("ending", ending)
+        .put("beStage", beStage).put("beyond", beyond).put("ending", ending).put("all", all)
 
     companion object {
         fun from(o: JSONObject) = LiveTrade(o.getString("id"), o.getString("sym"), o.getInt("side"), o.getDouble("qty"), o.getDouble("entry"),
             o.getDouble("stopBp"), o.getLong("opened"), o.optBoolean("pending"), o.optInt("checks"), o.optBoolean("hasStop"), o.optInt("tpsSent"),
-            o.optInt("stage"), o.optInt("beStage"), o.optInt("beyond"), o.optString("ending"))
+            o.optInt("stage"), o.optInt("beStage"), o.optInt("beyond"), o.optString("ending"), o.optBoolean("all"))
     }
 }
 
@@ -156,7 +169,7 @@ class ScalpBot(private val store: JsonStore, private val pauseMs: Long = 1000L) 
     }
 
     /** Spikes on the bar that has just closed. Full bars are downloaded only for coins that are close to one, to save mobile data. */
-    private fun scan(pub: Binance, now: Long): List<Sig> {
+    private fun scan(pub: Binance, now: Long, plan: Plan): List<Sig> {
         val t = now / MIN * MIN; val min = t / MIN - 1                       // min = number of the newest closed minute
         if (scanned == min) return emptyList()
         val uni = universe(pub, now); coins = uni.size
@@ -191,7 +204,7 @@ class ScalpBot(private val store: JsonStore, private val pauseMs: Long = 1000L) 
                 val sp = Spike.evaluate(m, ctx(s), btc ?: ctx("BTCUSDT").also { btc = it }) ?: continue
                 last.put(s, min * MIN)
                 if (sp.fails.isNotEmpty()) { log("$s spike ignored: ${sp.fails.joinToString()}"); continue }
-                out += Sig(s, min * MIN, sp.side, sp.price, sp.atr, sp.stopBp, sp.r15, sp.r60, sp.vs, sp.flow)
+                out += Sig(s, min * MIN, sp.side, sp.price, sp.atr, sp.stopBp * plan.stopX, sp.r15, sp.r60, sp.vs, sp.flow, plan = plan)
             } catch (e: Exception) { store.log("WARN", "$s: ${why(e)}") }
         }
         edit { it.put("last", last) }
@@ -204,14 +217,14 @@ class ScalpBot(private val store: JsonStore, private val pauseMs: Long = 1000L) 
         fun part(f: () -> Unit) { try { f() } catch (e: Exception) { err = err ?: e } }
         part { manage(api, pub, now, ev) }                                   // real money first
         part {
-            for (s in scan(pub, now)) {
+            for (s in scan(pub, now, cfg().plan(mode))) {
                 saveSigs(signals() + s)                                      // recorded before anything else can fail
                 val c = cfg()
                 val w = if (!c.auto) "Auto was off" else try { if (mode == "live") openLive(c, s, api, pub, ev) else openPaper(c, s, now) } catch (e: Exception) { why(e) }
                 put(s.also { if (w != null) it.note = w })
                 log("SIGNAL ${s.sideTxt} ${s.sym} at ${Fmt.p(s.price)}" + (w?.let { ", not traded: $it" } ?: ""))
-                ev += if (w == null) Event("open", "${mode.uppercase()} ${s.sideTxt} ${s.sym}", "${Fmt.f2(s.usdt)} USDT at ${s.lev}x  -  entry ${Fmt.p(s.base)}  TP1 ${Fmt.p(s.tp(0))}  TP2 ${Fmt.p(s.tp(1))}  TP3 ${Fmt.p(s.tp(2))}  SL ${Fmt.p(s.sl)}", true, s.id)
-                else Event("signal", "Signal: ${s.sideTxt} ${s.sym}", "Not traded: $w.  Entry ${Fmt.p(s.price)}  TP1 ${Fmt.p(s.tp(0))}  TP2 ${Fmt.p(s.tp(1))}  TP3 ${Fmt.p(s.tp(2))}  SL ${Fmt.p(s.sl)}", false, s.id)
+                ev += if (w == null) Event("open", "${mode.uppercase()} ${s.sideTxt} ${s.sym}", "${Fmt.f2(s.usdt)} USDT at ${s.lev}x  -  entry ${Fmt.p(s.base)}  ${tps(s)}  SL ${Fmt.p(s.sl)}", true, s.id)
+                else Event("signal", "Signal: ${s.sideTxt} ${s.sym}", "Not traded: $w.  Entry ${Fmt.p(s.price)}  ${tps(s)}  SL ${Fmt.p(s.sl)}", false, s.id)
             }
         }
         part { resolve(pub, now, ev) }
@@ -223,6 +236,18 @@ class ScalpBot(private val store: JsonStore, private val pauseMs: Long = 1000L) 
     /** Only the real positions (every few seconds while one is open). */
     fun watchLive(api: Binance, pub: Binance): List<Event> = synchronized(LOCK) { ArrayList<Event>().also { manage(api, pub, pub.nowMs(), it) } }
 
+    private fun tps(s: Sig) = (0 until s.plan.n).joinToString("  ") { "TP${it + 1} ${Fmt.p(s.tp(it))}" }
+
+    /** Bars of a signal from its entry. A long hold uses 1m bars for the first 46 to 60 minutes and 15m bars after that, as in the backtest. */
+    private fun bars(pub: Binance, s: Sig, now: Long, forming: Boolean = false): Bars {
+        val start = s.ts + MIN; val a = Bars.from(pub.klines(s.sym, "1m", start, 70)).let { if (forming) it else it.closedBy(now, MIN) }
+        val q = 15 * MIN; val cut = (start / q + 1) * q + 45 * MIN
+        if (s.plan.hold <= Spike.HOLD || now < cut) return a
+        return a.range(0, a.t.count { it < cut }) + Bars.from(pub.klines(s.sym, "15m", cut, 700))     // the newest one is still forming: its high and low already happened
+    }
+    /** Net result in bp; a long hold also pays or receives funding. */
+    private fun net(pub: Binance, s: Sig, x: Sim, end: Long) = if (s.plan.hold > Spike.HOLD) x.bp - s.side * pub.fundingSum(s.sym, s.ts + MIN, end) * 1e4 else x.bp
+
     private fun put(s: Sig) { val l = signals().toMutableList(); val i = l.indexOfLast { it.id == s.id }; if (i >= 0) l[i] = s else l += s; saveSigs(l) }
 
     /** Results of signals from real 1-minute bars. Works after the phone was off too: the bars are read from the signal's start. */
@@ -230,14 +255,18 @@ class ScalpBot(private val store: JsonStore, private val pauseMs: Long = 1000L) 
         val l = signals(); val open = l.filter { !it.done }
         if (open.isEmpty()) return
         for (s in open) try {
-            val b = Bars.from(pub.klines(s.sym, "1m", s.ts + MIN, 70)).closedBy(now, MIN)
-            val x = Sim.run(b, s.side, s.stopBp, s.atr) ?: continue
+            val b = bars(pub, s, now)
+            val x = Sim.run(b, s.side, s.baseStop, s.atr, s.plan, now) ?: continue
             val was = s.hit
             s.entry = x.entry; s.hit = x.hit; s.r = x.r; s.reason = x.reason; s.done = x.done
-            if (x.done) s.closed = b.t[x.exitBar] + MIN
+            var bp = x.bp
+            if (x.done) {
+                val i = x.exitBar; val len = if (i + 1 < b.size) b.t[i + 1] - b.t[i] else if (i > 0) b.t[i] - b.t[i - 1] else MIN
+                s.closed = min(now, b.t[i] + len); bp = net(pub, s, x, s.closed!!); s.r = bp / s.stopBp
+            }
             if (s.mode == "paper" && s.tradeOpen) {
                 if (x.hit > was && !x.done) ev += Event("tp", "TP${x.hit} hit: ${s.sym}", "Stop is now at the entry. Paper trade.", false, s.id)
-                if (x.done) endPaper(s, x, x.reason, now, ev)
+                if (x.done) endPaper(s, bp, x.reason, now, ev)
             }
         } catch (e: Exception) { store.log("WARN", "Result of ${s.sym}: ${why(e)}") }
         saveSigs(l)
@@ -251,7 +280,7 @@ class ScalpBot(private val store: JsonStore, private val pauseMs: Long = 1000L) 
         if (open >= c.maxOpen) throw UserError("${c.maxOpen} trades are already open")
         if (day <= -c.dailyLoss) throw UserError("today's loss limit is reached")
         val want = min(c.riskUsdt / (s.stopBp / 1e4), c.maxUsdt)
-        val floor = max(f.minNotional, f.minQty * s.price / 0.3) * 1.05      // each target needs at least the smallest order
+        val floor = max(f.minNotional, f.minQty * s.price / (if (s.plan.all) 1.0 else 0.3)) * 1.05      // each target needs at least the smallest order
         if (want < floor) throw UserError("Binance's smallest usable size is ${Fmt.f2(floor)} USDT, your settings allow ${Fmt.f2(want)}")
         val lev = min(c.maxLev, floor(100 / (s.stopBp / 100 * 1.15 + 2)).toInt()).coerceAtLeast(1)     // liquidation stays beyond the stop
         if (want / lev > avail) throw UserError("free margin is ${Fmt.f2(avail)} USDT, ${Fmt.f2(want / lev)} is needed")
@@ -261,13 +290,14 @@ class ScalpBot(private val store: JsonStore, private val pauseMs: Long = 1000L) 
     // ------------------------------------------------------------------ paper
     private fun openPaper(c: ScalpCfg, s: Sig, now: Long): String? {
         val open = signals().filter { it.mode == "paper" && it.tradeOpen }
+        if (open.any { it.sym == s.sym && (it.plan.hold > Spike.HOLD || s.plan.hold > Spike.HOLD) }) return "${s.sym} is already open"
         val z = size(c, s, Filters(0.0, 0.0, 0.0, 5.0), open.size, dayPnl("paper", now), paperEquity() - open.sumOf { it.usdt / it.lev })
         s.mode = "paper"; s.usdt = z.usdt; s.lev = z.lev; s.tradeOpen = true
         return null
     }
 
-    private fun endPaper(s: Sig, x: Sim, reason: String, now: Long, ev: MutableList<Event>) {
-        val pnl = x.bp / 1e4 * s.usdt
+    private fun endPaper(s: Sig, bp: Double, reason: String, now: Long, ev: MutableList<Event>) {
+        val pnl = bp / 1e4 * s.usdt
         s.tradeOpen = false; s.pnl = pnl; s.tradeEnd = reason; s.tradeClosed = s.closed ?: now
         addPnl("paper", pnl, now); closedEvent(s, ev)
     }
@@ -284,6 +314,7 @@ class ScalpBot(private val store: JsonStore, private val pauseMs: Long = 1000L) 
 
     /** Quantity that should be left after target 1, 2, 3. */
     private fun left(pub: Binance, t: LiveTrade): DoubleArray {
+        if (t.all) return DoubleArray(3)
         val a = pub.fmtQty(t.sym, t.qty * Spike.SHARE[0]).first; val b = pub.fmtQty(t.sym, t.qty * Spike.SHARE[1]).first
         return doubleArrayOf(t.qty - a, t.qty - a - b, 0.0)
     }
@@ -299,7 +330,7 @@ class ScalpBot(private val store: JsonStore, private val pauseMs: Long = 1000L) 
         val z = size(c, s, pub.filters(s.sym), liveTrades().size, dayPnl("live", now), api.equity().second)
         val (qty, q) = pub.fmtQty(s.sym, z.usdt / px)
         api.setMarginType(s.sym, "ISOLATED"); api.setLeverage(s.sym, z.lev)
-        val t = LiveTrade(s.id, s.sym, s.side, qty, px, s.stopBp, now)
+        val t = LiveTrade(s.id, s.sym, s.side, qty, px, s.stopBp, now, all = s.plan.all)
         put(t)                                                               // written first: a crash right after the order cannot lose the position
         s.mode = "live"; s.usdt = qty * px; s.lev = z.lev; s.tradeOpen = true; put(s)
         try {
@@ -340,12 +371,12 @@ class ScalpBot(private val store: JsonStore, private val pauseMs: Long = 1000L) 
             }
         }
         val rem = left(pub, t); var prev = t.qty
-        for (k in 0..2) {
+        for (k in 0 until (if (t.all) 1 else 3)) {
             val q = pub.fmtQty(t.sym, prev - rem[k] + 1e-12); prev = rem[k]
             if (k < t.tpsSent) continue
             try { api.reduceTrigger(t.sym, exitSide(t), "TAKE_PROFIT_MARKET", pub.fmtPrice(t.sym, t.tp(k)).second, q.second) }
             catch (e: Exception) { store.log("WARN", "${t.sym}: TP${k + 1} order not confirmed (${why(e)}), the phone will watch it") }
-            t.tpsSent = k + 1; put(t)
+            t.tpsSent = if (t.all) 3 else k + 1; put(t)
         }
     }
 
@@ -366,7 +397,7 @@ class ScalpBot(private val store: JsonStore, private val pauseMs: Long = 1000L) 
             }
             adopt(t, p!!); filled(t, s)
         }
-        if (amt <= 0) { finish(t, s, api, now, t.ending.ifEmpty { if (t.stage == 2) "TP3 or stop at entry" else if (t.stage == 1) "TP1, then closed on Binance" else "Stop, or closed by hand" }, amt == 0.0, ev); return }
+        if (amt <= 0) { finish(t, s, api, now, t.ending.ifEmpty { if (t.all) "" else if (t.stage == 2) "TP3 or stop at entry" else if (t.stage == 1) "TP1, then closed on Binance" else "Stop, or closed by hand" }, amt == 0.0, ev); return }
         if (!t.hasStop || t.tpsSent < 3) { protect(t, s, api, pub, now, ev); if (liveTrades().none { it.id == t.id }) return }
         if (now - t.opened >= Spike.HOLD * MIN) { closeLive(t, s, api, pub, now, if (t.stage == 0) "60 minutes" else "TP${t.stage}, then 60 minutes", ev); return }
         val rem = left(pub, t); val half = pub.filters(t.sym).step / 2
@@ -387,7 +418,7 @@ class ScalpBot(private val store: JsonStore, private val pauseMs: Long = 1000L) 
         }
         if (t.side * (mark - t.tp(t.stage)) >= 0) {                          // past a target for two checks and Binance has not closed that part
             if (++t.beyond >= 2) {
-                if (t.stage == 2) { closeLive(t, s, api, pub, now, "TP3", ev); return }
+                if (t.stage == 2 || t.all) { closeLive(t, s, api, pub, now, if (t.all) "TP1" else "TP3", ev); return }
                 val q = pub.fmtQty(t.sym, amt - rem[t.stage])
                 if (q.first > 0) api.marketOrder(t.sym, exitSide(t), q.second, reduceOnly = true)
                 t.beyond = 0
@@ -407,7 +438,7 @@ class ScalpBot(private val store: JsonStore, private val pauseMs: Long = 1000L) 
         if (flat) api.cancelAll(t.sym)                                       // stops go only after the position is gone
         if (pauseMs > 0) Thread.sleep(pauseMs * 2)                           // Binance books the income a moment later
         val pnl = runCatching { api.incomeSince(t.sym, t.opened - 1000) }.getOrNull()
-        s.tradeOpen = false; s.pnl = pnl ?: 0.0; s.tradeEnd = reason; s.tradeClosed = now; s.recheck = now + MIN
+        s.tradeOpen = false; s.pnl = pnl ?: 0.0; s.tradeEnd = reason.ifEmpty { if (pnl == null) "Closed on Binance" else if (pnl > 0) "TP1" else "Stop, or closed by hand" }; s.tradeClosed = now; s.recheck = now + MIN
         drop(t); put(s); addPnl("live", s.pnl!!, now); closedEvent(s, ev)
     }
 
@@ -426,8 +457,8 @@ class ScalpBot(private val store: JsonStore, private val pauseMs: Long = 1000L) 
         val ev = ArrayList<Event>(); val now = pub.nowMs()
         if (s.mode == "live") closeLive(liveTrades().firstOrNull { it.id == id } ?: throw UserError("That trade is already closed."), s, api, pub, now, "Closed by you", ev)
         else {
-            val x = Sim.run(Bars.from(pub.klines(s.sym, "1m", s.ts + MIN, 70)), s.side, s.stopBp, s.atr) ?: throw UserError("The trade has just started, try again in a minute.")
-            endPaper(s, x, "Closed by you", now, ev); s.tradeClosed = now; put(s)
+            val x = Sim.run(bars(pub, s, now, forming = true), s.side, s.baseStop, s.atr, s.plan, now) ?: throw UserError("The trade has just started, try again in a minute.")
+            endPaper(s, net(pub, s, x, now), "Closed by you", now, ev); s.tradeClosed = now; put(s)
         }
         ev.lastOrNull()?.title ?: "Closed"
     }

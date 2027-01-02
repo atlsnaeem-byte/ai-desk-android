@@ -80,6 +80,15 @@ internal fun LinkRow(label: String, value: String, color: Color = C.Txt, onClick
     }
 }
 
+/** One of a few fixed values. */
+@Composable
+internal fun <V> Choice(label: String, sub: String, opts: List<Pair<String, V>>, now: V, enabled: Boolean = true, onPick: (V) -> Unit) = RowBox {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) { T(label, 14.sp); T(sub, 11.sp, C.Muted) }
+        for ((t, v) in opts) { HGap(6.dp); Pill(t, if (v == now) C.Blue else C.Muted, filled = v == now) { if (enabled && v != now) onPick(v) } }
+    }
+}
+
 /** − value + row. With [onSet], tapping the value lets you type any number (validated by the caller). */
 @Composable
 internal fun Stepper(label: String, value: String, sub: String? = null, color: Color = C.Txt, onMinus: () -> Unit, onPlus: () -> Unit,
@@ -147,6 +156,13 @@ fun SettingsScreen(vm: AppVM, act: MainActivity) {
             Stepper("Daily loss limit", "${f2(c.dailyLoss)} USDT", "No new trades for the rest of the UTC day", C.Red,
                 onMinus = { vm.saveCfg(c.copy(dailyLoss = (c.dailyLoss - 1).coerceAtLeast(1.0))) }, onPlus = { vm.saveCfg(c.copy(dailyLoss = c.dailyLoss + 1)) },
                 onSet = { vm.saveCfg(c.copy(dailyLoss = it.coerceIn(0.5, 100_000.0))) })
+
+            SectionTitle("How trades are closed")
+            Choice("Close at TP1", "40% keeps the rest running to TP2 and TP3", listOf("40%" to false, "100%" to true), c.tp1All) { vm.saveCfg(c.copy(tp1All = it)) }
+            val po = if (mode == "live") "Paper only. Live always uses the first choice." else "Paper only"
+            Choice("Stop distance", "$po. 2x halves the trade size, so the risk stays the same.", listOf("1x" to 1, "2x" to 2), if (mode == "live") 1 else c.stopX, mode != "live") { vm.saveCfg(c.copy(stopX = it)) }
+            Choice("Longest hold", po, listOf("60 min" to 60, "7 days" to pk.aidesk.app.core.Plan.LONG), if (mode == "live") 60 else c.holdMin, mode != "live") { vm.saveCfg(c.copy(holdMin = it)) }
+            T("Changes apply to new signals. Results are counted separately for each setup.", 11.sp, C.Muted, modifier = Modifier.padding(top = 4.dp))
 
             SectionTitle("Binance")
             val hint = tick.let { vm.engine.store.keyHint("live") }

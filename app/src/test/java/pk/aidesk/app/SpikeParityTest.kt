@@ -36,6 +36,17 @@ class SpikeParityTest {
         assertTrue(events >= 20)
     }
 
+    /** 2x stop, everything at target 1, up to 7 days: same as the no-stop study (study/nostop.py), before funding. */
+    @Test fun sameLongResults() {
+        val s = JSONArray(javaClass.classLoader!!.getResource("long_fixture.json")!!.readText())
+        for (i in 0 until s.length()) {
+            val o = s.getJSONObject(i); val b = bars(o.getJSONArray("b"))
+            val x = Sim.run(b, o.getInt("side"), o.getDouble("stop"), o.getDouble("atr"), pk.aidesk.app.core.Plan(o.getBoolean("all"), 2, 10080), b.t.last() + 900_000)!!
+            assertTrue(x.done); assertEquals("R $i", o.getDouble("R"), x.r * 2, 1e-6)
+        }
+        assertTrue(s.length() >= 40)
+    }
+
     @Test fun sameResults() {
         val s = fx.getJSONArray("sims")
         for (i in 0 until s.length()) {

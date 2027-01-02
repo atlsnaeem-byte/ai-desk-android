@@ -12,6 +12,8 @@ class Bars(val t: LongArray, val o: DoubleArray, val h: DoubleArray, val l: Doub
     fun range(from: Int, to: Int) = Bars(t.copyOfRange(from, to), o.copyOfRange(from, to), h.copyOfRange(from, to), l.copyOfRange(from, to),
         c.copyOfRange(from, to), v.copyOfRange(from, to), tb.copyOfRange(from, to))
 
+    operator fun plus(x: Bars) = Bars(t + x.t, o + x.o, h + x.h, l + x.l, c + x.c, v + x.v, tb + x.tb)
+
     /** Only bars that were closed at [now]; [ms] = bar length. */
     fun closedBy(now: Long, ms: Long): Bars { var n = size; while (n > 0 && t[n - 1] + ms > now) n--; return range(0, n) }
 
@@ -23,6 +25,14 @@ class Bars(val t: LongArray, val o: DoubleArray, val h: DoubleArray, val l: Doub
             return Bars(LongArray(r.size) { r[it].getLong(0) }, col(1), col(2), col(3), col(4), col(7), col(10))
         }
     }
+}
+
+/** How a trade is closed. The targets keep their price when the stop is moved further away. [hold] in minutes. */
+data class Plan(val all: Boolean = false, val stopX: Int = 1, val hold: Int = Spike.HOLD) {
+    val n get() = if (all) 1 else 3
+    fun share(k: Int) = if (all) 1.0 else Spike.SHARE[k]
+    val name get() = (if (all) "100% at TP1" else "40/30/30") + ", ${stopX}x stop, " + (if (hold == Spike.HOLD) "60 min" else "${hold / 1440} days")
+    companion object { const val LONG = 7 * 1440 }
 }
 
 /** A price spike and the checks it passed or failed. Same numbers as agent.py (Scalp Agent) and its backtest. */
@@ -79,6 +89,7 @@ class Spike(val side: Int, val price: Double, val atr: Double, val stopBp: Doubl
 /**
  * Result of one trade on 1-minute bars: market entry at the open of the first bar, 40/30/30 closed at the three targets, stop moved to
  * the entry after target 1, the rest closed after 60 minutes. When a bar touches stop and target, the stop counts.
+ * [Plan] changes this: everything at target 1, a stop twice as far away, or a longer hold.
  * bp = net result in 1/100 % of the position after fees and slippage; r = bp / stop distance.
  */
 class Sim(val done: Boolean, val entry: Double, val hit: Int, val bp: Double, val r: Double, val exitBar: Int, val reason: String) {
@@ -86,13 +97,14 @@ class Sim(val done: Boolean, val entry: Double, val hit: Int, val bp: Double, va
         private const val TAKER = 5.0
         private const val MAKER = 2.0
 
-        /** [b] starts at the entry bar and holds closed bars only. */
-        fun run(b: Bars, side: Int, stopBp: Double, atr: Double, tps: DoubleArray = Spike.TPS): Sim? {
+        /** [b] starts at the entry bar and holds closed bars only (a long hold continues on 15m bars, see ScalpBot.bars). [baseStop] = stop before Plan.stopX. */
+        fun run(b: Bars, side: Int, baseStop: Double, atr: Double, plan: Plan = Plan(), now: Long = 0): Sim? {
             if (b.size == 0) return null
+            val tps = Spike.TPS; val stopBp = baseStop * plan.stopX; val long = plan.hold > Spike.HOLD; val end = b.t[0] + plan.hold * Spike.MIN
             val e = b.o[0]; val slip = max(2.0, 0.05 * atr)
             fun p(x: Double) = side * (x / e - 1) * 1e4
             var left = 1.0; var got = 0.0; var hit = 0; var hitBar = -1
-            val last = min(b.size, Spike.HOLD) - 1
+            val last = if (long) b.t.indexOfLast { it < end } else min(b.size, Spike.HOLD) - 1
             for (t in 0..last) {
                 val bad = p(if (side > 0) b.l[t] else b.h[t]); val good = p(if (side > 0) b.h[t] else b.l[t])
                 val stop = if (hit == 0) -stopBp else 0.0
@@ -100,14 +112,15 @@ class Sim(val done: Boolean, val entry: Double, val hit: Int, val bp: Double, va
                     got += left * ((if (t == 0) stop else min(stop, p(b.o[t]))) - TAKER - 2 * slip)
                     return res(true, e, hit, got - TAKER - slip, stopBp, t, if (hit == 0) "Stop" else "TP$hit, then stop at entry")
                 }
-                while (hit < 3 && good >= tps[hit] * stopBp + 1) {
-                    got += Spike.SHARE[hit] * (tps[hit] * stopBp - MAKER); left -= Spike.SHARE[hit]; hit++
+                while (hit < plan.n && good >= tps[hit] * baseStop + 1) {
+                    got += plan.share(hit) * (tps[hit] * baseStop - MAKER); left -= plan.share(hit); hit++
                     if (hit == 1) hitBar = t
                 }
-                if (hit == 3) return res(true, e, 3, got - TAKER - slip, stopBp, t, "TP3")
+                if (hit == plan.n) return res(true, e, hit, got - TAKER - slip, stopBp, t, "TP$hit")
             }
             got += left * (p(b.c[last]) - TAKER - slip)
-            return res(last == Spike.HOLD - 1, e, hit, got - TAKER - slip, stopBp, last, if (hit == 0) "60 minutes" else "TP$hit, then 60 minutes")
+            val limit = if (long) "${plan.hold / 1440} days" else "60 minutes"
+            return res(if (long) now >= end else last == Spike.HOLD - 1, e, hit, got - TAKER - slip, stopBp, last, if (hit == 0) limit else "TP$hit, then $limit")
         }
 
         private fun res(d: Boolean, e: Double, h: Int, bp: Double, s: Double, t: Int, why: String) = Sim(d, e, h, bp, bp / s, t, why)

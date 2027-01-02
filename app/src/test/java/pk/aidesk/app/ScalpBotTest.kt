@@ -39,13 +39,13 @@ class ScalpBotTest {
         override fun klines(symbol: String, interval: String, start: Long?, limit: Int): JSONArray {
             val out = JSONArray(); val hot = symbol == "HOTUSDT"
             if (interval == "1d") return out.put(row(start!!, 1.0, 1.0, 0.0, if (hot) 5e8 else 1e8))
-            val ms = if (interval == "1m") 60_000L else 300_000L
+            val ms = when (interval) { "1m" -> 60_000L; "5m" -> 300_000L; else -> 900_000L }
             val first = start ?: ((clock / ms - limit + 1) * ms); var t = first
             while (t <= clock && out.length() < limit) {
                 val m = (t - day0) / 60_000
                 if (!hot) out.put(row(t, 50.0, 50.0, 0.0005, 1000.0))
                 else if (interval == "1m") out.put(row(t, hot(m - 1), hot(m), if (m > spikeEnd) 0.0 else 0.006, if (m > spikeEnd - 6) 9000.0 else 1000.0))
-                else out.put(row(t, hot(m - 1), hot(m + 4), 0.001, 5000.0))
+                else out.put(row(t, hot(m - 1), hot(minOf(m + ms / 60_000 - 1, maxOf(m, (clock - day0) / 60_000 - 1))), 0.001, 5000.0))
                 t += ms
             }
             return out
@@ -61,6 +61,7 @@ class ScalpBotTest {
         override fun setLeverage(symbol: String, lev: Int): Any = 1
         override fun setMarginType(symbol: String, type: String): Any? = null
         override fun incomeSince(symbol: String, startMs: Long) = income
+        override fun fundingSum(symbol: String, t0: Long, t1: Long) = 0.001
         override fun cancelAll(symbol: String) { cancelled++; triggers.clear() }
         override fun marketOrder(symbol: String, side: String, qty: String, reduceOnly: Boolean): JSONObject {
             if (orderErr == null || fillsAnyway) { orders += side + (if (reduceOnly) " reduce " else " ") + qty; acc += (if (side == "BUY") 1 else -1) * qty.toDouble() }
@@ -183,6 +184,52 @@ class ScalpBotTest {
         step(); bot.close(sig().id, bn, bn); assertEquals(0.0, bn.acc, 1e-9); assertEquals("Closed by you", sig().tradeEnd); assertFalse(sig().done)
         val b2 = Fake(); val bot2 = ScalpBot(MemStore(), 0); bot2.step("paper", b2, b2); b2.clock += 120_000; bot2.close(bot2.signals().single().id, b2, b2)
         assertFalse(bot2.signals().single().tradeOpen); assertNotNull(bot2.signals().single().pnl); assertNull(bot2.signals().single().closed)
+    }
+
+    private fun setup(all: Boolean = false, x: Int = 1, hold: Int = 60) = bot.saveCfg(ScalpCfg(tp1All = all, stopX = x, holdMin = hold))
+
+    @Test fun paperClosesEverythingAtTp1() {
+        setup(all = true); bn.after = { m -> 106.0 * (1 + 0.02 * m) }; step("paper"); repeat(5) { next(); step("paper") }
+        val s = sig(); assertTrue(s.done); assertEquals("TP1", s.tradeEnd); assertEquals(1, s.hit); assertTrue(s.pnl!! in 0.35..0.5); assertEquals(1, s.plan.n)
+    }
+
+    @Test fun doubleStopHalvesTheSizeAndKeepsTheTargets() {
+        step("paper"); val a = sig(); val b2 = Fake(); val bot2 = ScalpBot(MemStore(), 0); bot2.saveCfg(ScalpCfg(stopX = 2)); bot2.step("paper", b2, b2); val b = bot2.signals().single()
+        assertEquals(a.stopBp * 2, b.stopBp, 1e-9); assertEquals(a.usdt / 2, b.usdt, 1e-9); for (k in 0..2) assertEquals(a.tp(k), b.tp(k), 1e-9)
+        b2.after = { m -> 106.0 * (1 - 0.01 * m) }; repeat(30) { b2.clock += 60_000; bot2.step("paper", b2, b2) }
+        assertEquals("Stop", bot2.signals().single().tradeEnd); assertTrue(bot2.signals().single().pnl!! in -1.15..-1.0)
+    }
+
+    @Test fun longHoldStaysOpenPastAnHourPaysFundingAndEndsAtTp1() {
+        setup(all = true, x = 2, hold = 10080); bn.after = { m -> if (m < 300) 106.0 else 112.0 }; step("paper")
+        repeat(70) { next(); step("paper") }; assertTrue(sig().tradeOpen); assertFalse(sig().done)
+        next(3 * 3600); step("paper"); assertTrue(sig().tradeOpen)
+        next(2 * 3600); step("paper"); val s = sig(); assertEquals("TP1", s.tradeEnd)
+        assertEquals((s.stopBp / 2 * 0.5 - 2 - 5 - maxOf(2.0, 0.05 * s.atr) - 10) / 1e4 * s.usdt, s.pnl!!, 1e-9)     // target - fees - 0.1% funding
+        assertTrue(s.closed!! - s.ts in 299 * 60_000L..330 * 60_000L)
+    }
+
+    @Test fun longHoldEndsAfterSevenDays() { setup(hold = 10080); step("paper"); next(7 * 86400 - 600); step("paper"); assertTrue(sig().tradeOpen); next(900); step("paper"); assertEquals("7 days", sig().tradeEnd) }
+
+    @Test fun liveNeverUsesTheWideStopOrTheLongHold() {
+        setup(all = true, x = 2, hold = 10080); step(); assertEquals(pk.aidesk.app.core.Plan(true, 1, 60), sig().plan)
+        next(3601); step(); assertEquals(0.0, bn.acc, 1e-9); assertEquals("60 minutes", sig().tradeEnd)
+    }
+
+    @Test fun liveAllAtTp1HasOneTargetForEverything() {
+        setup(all = true); step(); val q = qty; val tp = bn.triggers.single { it.startsWith("TP") }; assertEquals(q, tp.substringAfter("x").toDouble(), 1e-9)
+        next(10); bot.watchLive(bn, bn); assertEquals(1, bn.triggers.count { it.startsWith("TP") })
+        bn.acc = 0.0; bn.income = 0.4; next(10); bot.watchLive(bn, bn); assertEquals("TP1", sig().tradeEnd); assertTrue(bot.liveTrades().isEmpty())
+    }
+
+    @Test fun liveAllAtTp1IsClosedByThePhoneWhenBinanceMissesIt() {
+        setup(all = true); step(); bn.mark = bot.liveTrades().single().tp(0) * 1.001; repeat(2) { next(10); bot.watchLive(bn, bn) }
+        assertEquals(0.0, bn.acc, 1e-9); assertEquals("TP1", sig().tradeEnd); assertTrue(bn.triggers.isEmpty())
+    }
+
+    @Test fun savedTradesFromTheOldVersionStillLoad() {
+        step("paper"); val o = sig().toJson(); listOf("all", "stopX", "hold").forEach { o.remove(it) }; val s = pk.aidesk.app.core.Sig.from(o)
+        assertEquals(pk.aidesk.app.core.Plan(), s.plan); assertEquals(sig().tp(2), s.tp(2), 0.0)
     }
 
     @Test fun resetPaperKeepsTheSignals() { step("paper"); assertFalse(bot.resetPaper()); repeat(62) { next(); step("paper") }; assertTrue(bot.resetPaper()); assertEquals(100.0, bot.paperEquity(), 0.0); assertEquals(1, bot.signals().size) }

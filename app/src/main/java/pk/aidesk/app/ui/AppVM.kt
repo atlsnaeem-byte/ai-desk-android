@@ -115,10 +115,10 @@ class AppVM(app: Application) : AndroidViewModel(app) {
     fun stopChart() { job?.cancel(); job = null }
     fun resume() { load(); if (chart.value != null) startChart(); if (setupDone.value) startService() }
 
-    fun csv(): String = "time_utc,coin,side,price,entry,tp1,tp2,tp3,stop,targets_hit,signal_result_R,signal_end,traded,size_usdt,leverage,pnl_usdt,trade_end,note\n" +
+    fun csv(): String = "time_utc,coin,side,price,entry,tp1,tp2,tp3,stop,targets_hit,signal_result_R,signal_end,traded,size_usdt,leverage,pnl_usdt,trade_end,note,setup\n" +
         sigs.value.take(800).joinToString("\n") { s ->
             fun q(t: String) = "\"" + t.replace("\"", "'") + "\""
-            listOf(java.time.Instant.ofEpochMilli(s.ts + 60_000).toString(), s.sym, s.sideTxt, s.price, s.entry ?: "", s.tp(0), s.tp(1), s.tp(2), s.sl, s.hit,
-                if (s.done) f2(s.r ?: 0.0) else "open", q(s.reason), s.mode.ifEmpty { "no" }, f2(s.usdt), s.lev, s.pnl?.let { f2(it) } ?: "", q(s.tradeEnd), q(s.note)).joinToString(",")
+            listOf(java.time.Instant.ofEpochMilli(s.ts + 60_000).toString(), s.sym, s.sideTxt, s.price, s.entry ?: "", s.tp(0), if (s.plan.all) "" else s.tp(1), if (s.plan.all) "" else s.tp(2), s.sl, s.hit,
+                if (s.done) f2(s.r ?: 0.0) else "open", q(s.reason), s.mode.ifEmpty { "no" }, f2(s.usdt), s.lev, s.pnl?.let { f2(it) } ?: "", q(s.tradeEnd), q(s.note), q(s.plan.name)).joinToString(",")
         }
 }

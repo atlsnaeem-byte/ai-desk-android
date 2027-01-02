@@ -47,10 +47,9 @@ private fun r2(v: Double) = String.format(Locale.US, "%+.2fR", v)
 fun openPnl(s: Sig, px: Double?): Double? {
     px ?: return null
     val now = s.side * (px / s.base - 1); var left = 1.0; var got = 0.0
-    for (k in 0 until s.hit.coerceAtMost(3)) { got += SHARES[k] * s.stopBp / 1e4 * pk.aidesk.app.core.Spike.TPS[k]; left -= SHARES[k] }
+    for (k in 0 until s.hit.coerceAtMost(3)) { got += s.plan.share(k) * s.baseStop / 1e4 * pk.aidesk.app.core.Spike.TPS[k]; left -= s.plan.share(k) }
     return (got + left * now) * s.usdt
 }
-private val SHARES = pk.aidesk.app.core.Spike.SHARE
 
 @Composable
 fun SignalRow(vm: AppVM, s: Sig, px: Double?) {
@@ -65,10 +64,10 @@ fun SignalRow(vm: AppVM, s: Sig, px: Double?) {
         }
         T("${dayHhmm(s.ts + 60_000)} · entry ${px(s.base)} · SL ${px(s.sl)}", 11.sp, C.Muted, mono = true, modifier = Modifier.padding(top = 3.dp))
         Row(Modifier.padding(top = 3.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            for (k in 0..2) T((if (s.hit > k) "✓ " else "") + "TP${k + 1} ${px(s.tp(k))}", 11.sp, if (s.hit > k) C.Green else C.Muted, if (s.hit > k) FontWeight.Bold else FontWeight.Normal, mono = true, maxLines = 1)
+            for (k in 0 until s.plan.n) T((if (s.hit > k) "✓ " else "") + "TP${k + 1} ${px(s.tp(k))}", 11.sp, if (s.hit > k) C.Green else C.Muted, if (s.hit > k) FontWeight.Bold else FontWeight.Normal, mono = true, maxLines = 1)
         }
         T(when {
-            s.tradeOpen -> "Open · ${f2(s.usdt)} USDT at ${s.lev}x · closes by ${hhmm(s.ts + 61 * 60_000)}"
+            s.tradeOpen -> "Open · ${f2(s.usdt)} USDT at ${s.lev}x · closes by ${if (s.plan.hold > 60) dayHhmm(s.ends) else hhmm(s.ends)}"
             s.mode.isNotEmpty() -> s.tradeEnd + (if (s.done) " · signal ${r2(s.r ?: 0.0)}" else "")
             s.done -> "${s.reason} · not traded: ${s.note}"
             else -> "Running · not traded: ${s.note}"
@@ -136,7 +135,8 @@ fun SignalsScreen(vm: AppVM, act: MainActivity) {
 @Composable
 fun ResultsScreen(vm: AppVM) {
     val sigs by vm.sigs.collectAsState(); val mode by vm.mode.collectAsState(); val ctx = LocalContext.current
-    val done = sigs.filter { it.done }; val n = done.size
+    val c by vm.cfg.collectAsState(); val plan = c.plan(mode)
+    val done = sigs.filter { it.done && it.plan == plan }; val n = done.size
     val tr = sigs.filter { it.mode == mode && it.pnl != null }
     Column(Modifier.fillMaxSize()) {
         TopBar(vm, "Results")
@@ -145,13 +145,13 @@ fun ResultsScreen(vm: AppVM) {
                 SectionTitle("${mode} trades")
                 val sum = tr.sumOf { it.pnl ?: 0.0 }
                 Kpis(listOf(Triple("Closed", "${tr.size}", C.Txt), Triple("Won", if (tr.isEmpty()) "-" else "${tr.count { it.pnl!! > 0 } * 100 / tr.size}%", C.Txt), Triple("Total USDT", sgn2(sum), pnlColor(sum))))
-                SectionTitle("All signals, traded or not")
+                SectionTitle("All signals with: ${plan.name}")
                 val avg = if (n == 0) 0.0 else done.sumOf { it.r ?: 0.0 } / n
                 Kpis(listOf(Triple("Finished", "$n", C.Txt), Triple("Won", if (n == 0) "-" else "${done.count { it.r!! > 0 } * 100 / n}%", C.Txt), Triple("Average", if (n == 0) "-" else r2(avg), pnlColor(avg))))
                 Gap(6.dp)
-                Kpis((1..3).map { k -> Triple("Reached TP$k", if (n == 0) "-" else "${done.count { it.hit >= k } * 100 / n}%", C.Txt) })
+                Kpis((1..plan.n).map { k -> Triple("Reached TP$k", if (n == 0) "-" else "${done.count { it.hit >= k } * 100 / n}%", C.Txt) })
                 Gap(6.dp)
-                T("1R is the amount risked. The backtest won 62 to 66% of trades and averaged between -0.04R and +0.03R. Judge it after a few hundred signals.", 11.sp, C.Muted)
+                T("1R is the amount risked at the stop. " + (if (plan == pk.aidesk.app.core.Plan()) "The backtest won 62 to 66% of trades and averaged between -0.04R and +0.03R. " else "") + "Judge a setup after a few hundred signals.", 11.sp, C.Muted)
                 Gap(8.dp)
                 Btn("Share the full record (CSV)", C.Blue, outline = true, height = 40.dp, enabled = sigs.isNotEmpty()) {
                     runCatching { ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_SUBJECT, "AI Desk Scalp results").putExtra(Intent.EXTRA_TEXT, vm.csv()), "Share results")) }
